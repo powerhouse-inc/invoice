@@ -1,23 +1,21 @@
-import { generateMock } from "document-model";
 import {
   addLineItemReceipt,
-  AddLineItemReceiptInputSchema,
   isInvoiceDocument,
   reducer,
   removeLineItemReceipt,
-  RemoveLineItemReceiptInputSchema,
   setBaseInvoice,
-  SetBaseInvoiceInputSchema,
   setTimeTrackingReport,
-  SetTimeTrackingReportInputSchema,
   utils,
 } from "document-models/invoice/v1";
 import { describe, expect, it } from "vitest";
 
+// The mock generator can't invent an AttachmentRef, so the inputs name one.
+const ref = "attachment://v1:0f1e2d3c4b5a69788796a5b4c3d2e1f0" as const;
+
 describe("AttachmentsOperations", () => {
   it("should handle setTimeTrackingReport operation", () => {
     const document = utils.createDocument();
-    const input = generateMock(SetTimeTrackingReportInputSchema());
+    const input = { timeTrackingReport: ref };
 
     const updatedDocument = reducer(document, setTimeTrackingReport(input));
 
@@ -34,7 +32,7 @@ describe("AttachmentsOperations", () => {
 
   it("should handle setBaseInvoice operation", () => {
     const document = utils.createDocument();
-    const input = generateMock(SetBaseInvoiceInputSchema());
+    const input = { baseInvoice: ref };
 
     const updatedDocument = reducer(document, setBaseInvoice(input));
 
@@ -51,7 +49,7 @@ describe("AttachmentsOperations", () => {
 
   it("should handle addLineItemReceipt operation", () => {
     const document = utils.createDocument();
-    const input = generateMock(AddLineItemReceiptInputSchema());
+    const input = { lineItemId: "line-item-1", receipt: ref };
 
     const updatedDocument = reducer(document, addLineItemReceipt(input));
 
@@ -68,7 +66,7 @@ describe("AttachmentsOperations", () => {
 
   it("should handle removeLineItemReceipt operation", () => {
     const document = utils.createDocument();
-    const input = generateMock(RemoveLineItemReceiptInputSchema());
+    const input = { lineItemId: "line-item-1", receipt: ref };
 
     const updatedDocument = reducer(document, removeLineItemReceipt(input));
 

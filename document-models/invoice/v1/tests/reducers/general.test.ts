@@ -1,4 +1,4 @@
-import { generateMock } from "document-model";
+import { generateMock } from "document-model/mock";
 import {
   addPayment,
   editInvoice,
@@ -126,7 +126,10 @@ describe("GeneralOperations", () => {
       it("converts a date-only string to midnight UTC datetime", () => {
         const document = utils.createDocument();
 
-        const updated = reducer(document, editInvoice({ dateDue: "2024-05-10" }));
+        const updated = reducer(
+          document,
+          editInvoice({ dateDue: "2024-05-10" }),
+        );
 
         expect(updated.state.global.dateDue).toBe("2024-05-10T00:00:00.000Z");
       });
@@ -380,6 +383,22 @@ describe("GeneralOperations", () => {
       expect(payment.txnRef).toBe("");
       expect(payment.issue).toBe("");
       expect(payment.confirmed).toBe(false);
+    });
+  });
+
+  describe("editPaymentData (confirmed omitted)", () => {
+    it("keeps the stored confirmed flag when an edit omits it", () => {
+      let document = utils.createDocument();
+      document = reducer(document, addPayment({ id: "P1", confirmed: true }));
+      document = reducer(
+        document,
+        editPaymentData({ id: "P1", txnRef: "TXN-2" }),
+      );
+
+      const payment = document.state.global.payments[0];
+      expect(document.operations.global[1].error).toBeUndefined();
+      expect(payment.confirmed).toBe(true);
+      expect(payment.txnRef).toBe("TXN-2");
     });
   });
 

@@ -1,5 +1,6 @@
 import {
   executeTransferProposal,
+  PaymentProposalError,
   type PaymentDetail,
   type TransferResult,
 } from "../../scripts/invoice/gnosisTransactionBuilder.js";
@@ -9,24 +10,49 @@ import type { InvoiceDocument } from "document-models/invoice";
 import { uploadPdfAndGetJsonClaude } from "../../scripts/invoice/pdfToClaudeAI.js";
 import type { IReactorClient } from "@powerhousedao/reactor";
 import * as crypto from "node:crypto";
+import { z } from "zod";
+import {
+  createPdfChunkSessions,
+  type UploadInvoicePdfChunkArgs,
+} from "./pdfChunks.js";
 
 // --- Type definitions for resolver args and external interfaces ---
 
 interface GnosisPaymentArgs {
   chainName: string;
-  paymentDetails: PaymentDetail;
+  /** A JSONObject: checked against PaymentDetailSchema before it is used. */
+  paymentDetails: Record<string, unknown>;
   invoiceNo: string;
 }
+
+/** The fields executeTransferProposal reads; other fields pass through. */
+const PaymentDetailSchema = z.looseObject({
+  payeeWallet: z.looseObject({ address: z.string() }),
+  token: z.looseObject({
+    symbol: z.string(),
+    evmAddress: z.string(),
+    decimals: z.number(),
+  }),
+  amount: z.union([z.string(), z.number()]),
+});
 
 interface RequestFinancePaymentArgs {
   paymentData: Record<string, unknown>;
 }
 
-interface GnosisPaymentResult {
+/**
+ * The output of every mutation of this subgraph (see ./schema.ts): `data` and
+ * `error` are nullable, but always present.
+ */
+type ResolverResult<
+  T extends Record<string, unknown> = Record<string, unknown>,
+> = {
   success: boolean;
-  data?: TransferResult;
-  error?: string;
-}
+  data: T | null;
+  error: string | null;
+};
+
+type GnosisPaymentResult = ResolverResult<TransferResult>;
 
 interface PendingTransaction {
   invoiceNo: string;
@@ -35,23 +61,23 @@ interface PendingTransaction {
   timestamp: number;
 }
 
-interface AlchemyActivity {
-  category: string;
-  fromAddress: string;
-  toAddress: string;
-  rawContract: { address: string };
-  hash?: string;
-  value?: number;
-}
+/** One activity of an Alchemy address-activity webhook; others are skipped. */
+const AlchemyActivitySchema = z.looseObject({
+  category: z.string(),
+  fromAddress: z.string().optional(),
+  toAddress: z.string().optional(),
+  rawContract: z.looseObject({ address: z.string() }).optional(),
+  hash: z.string().optional(),
+  value: z.number().optional(),
+});
 
-interface AlchemyWebhookPayload {
-  event?: {
-    activity?: AlchemyActivity | AlchemyActivity[];
-  };
-}
+const AlchemyWebhookPayloadSchema = z.looseObject({
+  event: z.looseObject({ activity: z.unknown().optional() }).optional(),
+});
 
 interface WebhookRequest {
-  body: AlchemyWebhookPayload;
+  /** The body exactly as received: Alchemy signs these bytes. */
+  rawBody: string;
   headers: Record<string, string | undefined>;
 }
 
@@ -62,66 +88,88 @@ interface WebhookResponse {
 
 // Store pending transactions for webhook matching
 const pendingTransactions: Record<string, PendingTransaction> = {};
+const MAX_PENDING_TRANSACTIONS = 1000;
 
 // Add a set to track processed transaction hashes to avoid duplicate processing
 let processedTransactions: Set<string> = new Set();
 
-// Track in-flight payment requests to prevent concurrent processing of the same invoice
+// Track matching payments while their proposal is in flight.
 const inFlightPayments: Map<string, Promise<GnosisPaymentResult>> = new Map();
 
-interface UploadInvoicePdfChunkArgs {
-  chunk: string;
-  chunkIndex: number;
-  totalChunks: number;
-  fileName: string;
-  sessionId: string;
+const addPdfChunk = createPdfChunkSessions();
+
+let reactorClient: IReactorClient | undefined;
+
+function gnosisPaymentFailure(error: unknown): GnosisPaymentResult {
+  let detail = error instanceof Error ? error.message : "Unknown error";
+  for (const secret of [
+    process.env.ALCHEMY_API_KEY,
+    process.env.SAFE_API_KEY,
+    process.env.SIGNER_PRIVATE_KEY,
+  ]) {
+    if (secret) detail = detail.replaceAll(secret, "[redacted]");
+  }
+  detail = detail.replace(/https?:\/\/[^\s"'<>]+/gi, "[redacted URL]");
+  console.error("Error processing Gnosis payment:", detail);
+  return {
+    success: false,
+    data: null,
+    error:
+      error instanceof PaymentProposalError
+        ? error.publicMessage
+        : "Could not propose Gnosis payment",
+  };
 }
-
-// Define a type for the file chunks data
-interface FileChunksData {
-  chunks: string[];
-  receivedChunks: number;
-}
-
-// Create a Map to store file chunks data
-const fileChunksMap = new Map<string, FileChunksData>();
-
-let reactorClient: IReactorClient;
 
 export const Invoice_processGnosisPayment = async (
   _: unknown,
   args: GnosisPaymentArgs,
 ): Promise<GnosisPaymentResult> => {
   try {
-    const { chainName, paymentDetails, invoiceNo } = args;
+    const { chainName, invoiceNo } = args;
 
     console.log("Processing gnosis payment:", {
       chainName,
       invoiceNo,
-      paymentDetails,
+      paymentDetails: args.paymentDetails,
     });
 
-    // Check if there's already a payment request in progress for this invoice
-    const paymentKey = `payment-${invoiceNo}`;
-    if (inFlightPayments.has(paymentKey)) {
+    const parsedDetails = PaymentDetailSchema.safeParse(args.paymentDetails);
+    if (!parsedDetails.success) {
+      return {
+        success: false,
+        data: null,
+        error: `Invalid paymentDetails: ${z.prettifyError(parsedDetails.error)}`,
+      };
+    }
+    const paymentDetails: PaymentDetail = parsedDetails.data;
+
+    const paymentKey = JSON.stringify([
+      chainName.trim().toLowerCase(),
+      invoiceNo,
+      paymentDetails.payeeWallet.address,
+      paymentDetails.token.evmAddress,
+      paymentDetails.token.decimals,
+      String(paymentDetails.amount).trim(),
+    ]);
+    const inFlight = inFlightPayments.get(paymentKey);
+    if (inFlight) {
       console.log(
         `Payment request already in progress for invoice ${invoiceNo}, returning existing promise`,
       );
-      return await inFlightPayments.get(paymentKey)!;
+      return await inFlight;
     }
 
     // Create a promise for this payment request
     const paymentPromise = (async (): Promise<GnosisPaymentResult> => {
       try {
-        // Import and call the executeTransferProposal function
         const result = await executeTransferProposal(chainName, paymentDetails);
 
         console.log("Token transfer result:", result);
 
         // Store the transaction information for later matching with webhook
-        if (result.success && result.txHash) {
-          // Generate a unique ID for this transaction
-          const transactionId = `gnosis-${invoiceNo}-${Date.now()}`;
+        if (result.txHash) {
+          const transactionId = `gnosis-${chainName.trim().toLowerCase()}-${result.txHash}`;
 
           // Store the transaction with all the details needed for matching
           pendingTransactions[transactionId] = {
@@ -130,6 +178,7 @@ export const Invoice_processGnosisPayment = async (
             paymentDetails,
             timestamp: Date.now(),
           };
+          cleanupOldPendingTransactions();
 
           console.log(
             `Stored pending transaction ${transactionId} for invoice ${invoiceNo}`,
@@ -140,14 +189,11 @@ export const Invoice_processGnosisPayment = async (
         // The status will be updated when the webhook confirms the transaction
         return {
           success: true,
+          error: null,
           data: result,
         };
       } catch (error) {
-        console.error("Error processing gnosis payment:", error);
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : "Unknown error",
-        };
+        return gnosisPaymentFailure(error);
       } finally {
         // Remove from in-flight payments when done (success or error)
         inFlightPayments.delete(paymentKey);
@@ -163,40 +209,27 @@ export const Invoice_processGnosisPayment = async (
     // Wait for the payment to complete
     return await paymentPromise;
   } catch (error) {
-    console.error("Error in Invoice_processGnosisPayment wrapper:", error);
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : "Unknown error",
-    };
+    return gnosisPaymentFailure(error);
   }
 };
 
 export const Invoice_createRequestFinancePayment = async (
   _: unknown,
   args: RequestFinancePaymentArgs,
-) => {
+): Promise<ResolverResult> => {
   try {
     const { paymentData } = args;
-    if (!paymentData) {
-      return {
-        success: false,
-        error: "No payment data provided",
-      };
-    }
-    console.log(
-      "Creating direct payment with data:",
-      paymentData.invoiceNumber,
-    );
-
     const response = await requestDirectPayment(paymentData);
     if (response.errors && response.errors.length > 0) {
       return {
         success: false,
-        error: response.errors[0],
+        data: response.id ? { invoiceId: response.id } : null,
+        error: response.errors[0] ?? null,
       };
     }
     return {
       success: true,
+      error: null,
       data: {
         message: "Direct payment request received successfully",
         response,
@@ -206,7 +239,8 @@ export const Invoice_createRequestFinancePayment = async (
     console.error("Error creating direct payment:", error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : "Unknown error",
+      data: null,
+      error: "Could not create Request Finance payment",
     };
   }
 };
@@ -214,89 +248,47 @@ export const Invoice_createRequestFinancePayment = async (
 export const Invoice_uploadInvoicePdfChunk = async (
   _: unknown,
   args: UploadInvoicePdfChunkArgs,
-) => {
+): Promise<ResolverResult> => {
   try {
-    const { chunk, chunkIndex, totalChunks, fileName, sessionId } = args;
-    const fileKey = `${sessionId}_${fileName}`;
-
-    // Initialize array for this file if it doesn't exist
-    if (!fileChunksMap.has(fileKey)) {
-      fileChunksMap.set(fileKey, {
-        chunks: new Array(totalChunks).fill("") as string[],
-        receivedChunks: 0,
-      });
+    const result = addPdfChunk(args);
+    if (result.status === "rejected") {
+      return { success: false, data: null, error: result.error };
+    }
+    if (result.status === "incomplete") {
+      return {
+        success: true,
+        error: null,
+        data: {
+          message: `Chunk ${args.chunkIndex + 1}/${args.totalChunks} received`,
+          progress: result.progress,
+        },
+      };
     }
 
-    // Get the file chunks data
-    const fileData = fileChunksMap.get(fileKey)!;
+    console.log("Processing PDF with Claude Haiku 4.5...");
+    const startTime = Date.now();
+    const claudeResult = await uploadPdfAndGetJsonClaude(result.file);
+    const processingTime = Date.now() - startTime;
+    console.log(`PDF processing completed in ${processingTime}ms`);
 
-    // Add the chunk at the correct position
-    fileData.chunks[chunkIndex] = chunk;
-    fileData.receivedChunks += 1;
-
-    console.log(
-      `Received chunk ${chunkIndex + 1}/${totalChunks} for ${fileName}`,
-    );
-
-    // If we've received all chunks, process the complete file
-    if (fileData.receivedChunks === totalChunks) {
-      // Combine all chunks
-      const completeFile = fileData.chunks.join("");
-
-      console.log("Processing PDF with Claude Haiku 4.5...");
-      const startTime = Date.now();
-
-      try {
-        const claudeResult = await uploadPdfAndGetJsonClaude(completeFile);
-        const processingTime = Date.now() - startTime;
-        console.log(`PDF processing completed in ${processingTime}ms`);
-
-        const responseData = {
-          invoiceData: claudeResult.invoiceData as Record<string, unknown>,
-          warnings: claudeResult.warnings,
-          invalidFields: claudeResult.invalidFields,
-          confidence: claudeResult.confidence,
-          groundingAvailable: claudeResult.groundingAvailable,
-          retried: claudeResult.retried,
-          truncated: claudeResult.truncated,
-          processingMetadata: {
-            provider: "claude-haiku-4-5-20251001",
-            processingTimeMs: processingTime,
-            processingTimestamp: new Date().toISOString(),
-          },
-        };
-
-        // Clean up
-        fileChunksMap.delete(fileKey);
-
-        return {
-          success: true,
-          data: responseData,
-        };
-      } catch (error) {
-        console.error("Error in PDF processing:", error);
-        fileChunksMap.delete(fileKey);
-
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : "Unknown error",
-        };
-      }
-    }
-
-    // If not all chunks received yet, just acknowledge receipt
     return {
       success: true,
+      error: null,
       data: {
-        message: `Chunk ${chunkIndex + 1}/${totalChunks} received`,
-        progress: (fileData.receivedChunks / totalChunks) * 100,
+        ...claudeResult,
+        processingMetadata: {
+          provider: "claude-haiku-4-5-20251001",
+          processingTimeMs: processingTime,
+          processingTimestamp: new Date().toISOString(),
+        },
       },
     };
   } catch (error) {
     console.error("Error processing PDF chunk:", error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : "Unknown error",
+      data: null,
+      error: "Could not process invoice PDF",
     };
   }
 };
@@ -323,6 +315,14 @@ export const cleanupOldPendingTransactions = () => {
     }
   }
 
+  const pendingKeys = Object.keys(pendingTransactions);
+  const overflow = pendingKeys.length - MAX_PENDING_TRANSACTIONS;
+  if (overflow > 0) {
+    for (const key of pendingKeys.slice(0, overflow)) {
+      delete pendingTransactions[key];
+    }
+  }
+
   // Also clean up the processed transactions set if it gets too large
   if (processedTransactions.size > MAX_PROCESSED_TRANSACTIONS) {
     // Convert to array, keep only the most recent transactions
@@ -339,7 +339,7 @@ export const cleanupOldPendingTransactions = () => {
   }
 };
 
-// Function to validate Alchemy signature
+// Function to validate Alchemy signature: the hex HMAC-SHA256 of the raw body
 function isValidSignatureForStringBody(
   body: string,
   signature: string,
@@ -347,11 +347,18 @@ function isValidSignatureForStringBody(
 ): boolean {
   const hmac = crypto.createHmac("sha256", signingKey);
   hmac.update(body, "utf8");
-  const digest = hmac.digest("hex");
-  return signature === digest;
+  const digest = Buffer.from(hmac.digest("hex"), "utf8");
+  const received = Buffer.from(signature, "utf8");
+  return (
+    received.length === digest.length &&
+    crypto.timingSafeEqual(received, digest)
+  );
 }
 
 const updateDocumentStatus = async (invoiceNo: string): Promise<void> => {
+  if (!reactorClient) {
+    throw new Error("No reactor client: call setReactorClient first");
+  }
   try {
     const invoiceResults = await reactorClient.find({
       type: "powerhouse/invoice",
@@ -387,32 +394,38 @@ export const handleWebhook = async (
   try {
     console.log("Webhook received");
 
-    // Get the request body and signature
-    const payload = req.body;
-    const rawBody = JSON.stringify(payload);
-
+    // Reject anything that isn't signed by Alchemy with our signing key
+    const signingKey = process.env.ALCHEMY_SIGNING_KEY;
+    if (!signingKey) {
+      console.error("ALCHEMY_SIGNING_KEY is not set; rejecting webhook");
+      return res.status(500).json({ error: "Webhook is not configured" });
+    }
     const signature = req.headers["x-alchemy-signature"];
-    if (!signature) {
-      console.warn("Missing signature header");
-    } else {
-      // Validate the signature
-      const signingKey = process.env.ALCHEMY_SIGNING_KEY || "whsec_test";
-      const isValid = isValidSignatureForStringBody(
-        rawBody,
-        signature,
-        signingKey,
-      );
+    if (
+      !signature ||
+      !isValidSignatureForStringBody(req.rawBody, signature, signingKey)
+    ) {
+      console.warn("Rejected webhook: missing or invalid signature");
+      return res.status(401).json({ error: "Invalid signature" });
+    }
 
-      if (!isValid) {
-        console.warn("Invalid signature");
-      }
+    let body: unknown;
+    try {
+      body = JSON.parse(req.rawBody);
+    } catch {
+      return res.status(400).json({ error: "Body is not JSON" });
+    }
+    const payload = AlchemyWebhookPayloadSchema.safeParse(body);
+    if (!payload.success) {
+      return res.status(400).json({ error: "Unexpected webhook payload" });
     }
 
     // Check if this is a transaction confirmation webhook
-    if (payload.event && payload.event.activity) {
-      const activities = Array.isArray(payload.event.activity)
-        ? payload.event.activity
-        : [payload.event.activity];
+    const activity = payload.data.event?.activity;
+    if (activity !== undefined) {
+      const activities = (Array.isArray(activity) ? activity : [activity])
+        .map((entry) => AlchemyActivitySchema.safeParse(entry))
+        .flatMap((parsed) => (parsed.success ? [parsed.data] : []));
 
       for (const activity of activities) {
         // Check if this is a transaction with relevant details
@@ -446,24 +459,17 @@ export const handleWebhook = async (
 
           // Look for matching pending transactions based on transaction details
           let matchedInvoiceNo: string | null = null;
-          let matchedTxHash: string | null = null;
 
-          for (const [txHash, txInfo] of Object.entries(pendingTransactions)) {
+          for (const txInfo of Object.values(pendingTransactions)) {
             const paymentDetailsList = Array.isArray(txInfo.paymentDetails)
               ? txInfo.paymentDetails
               : [txInfo.paymentDetails];
 
             for (const payment of paymentDetailsList) {
               // Check if recipient address matches
-              if (
-                payment.payeeWallet &&
-                payment.payeeWallet.address.toLowerCase() === toAddress
-              ) {
+              if (payment.payeeWallet.address.toLowerCase() === toAddress) {
                 // Check if token address matches
-                if (
-                  payment.token &&
-                  payment.token.evmAddress.toLowerCase() === tokenAddress
-                ) {
+                if (payment.token.evmAddress.toLowerCase() === tokenAddress) {
                   // Check if amount is similar (allowing for some precision loss)
                   const expectedAmount = parseFloat(String(payment.amount));
                   const actualAmount = parseFloat(String(tokenValue));
@@ -485,7 +491,6 @@ export const handleWebhook = async (
                       `Expected: ${expectedAmount}, Actual: ${actualAmount}`,
                     );
                     matchedInvoiceNo = txInfo.invoiceNo;
-                    matchedTxHash = txHash;
                     break;
                   } else {
                     console.log(
@@ -494,12 +499,12 @@ export const handleWebhook = async (
                   }
                 } else {
                   console.log(
-                    `Token addresses don't match. Expected: ${payment.token?.evmAddress}, Actual: ${tokenAddress}`,
+                    `Token addresses don't match. Expected: ${payment.token.evmAddress}, Actual: ${tokenAddress}`,
                   );
                 }
               } else {
                 console.log(
-                  `Recipient addresses don't match. Expected: ${payment.payeeWallet?.address}, Actual: ${toAddress}`,
+                  `Recipient addresses don't match. Expected: ${payment.payeeWallet.address}, Actual: ${toAddress}`,
                 );
               }
             }

@@ -1,6 +1,12 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, X, Pencil, Loader2 } from "lucide-react";
+import { generateId } from "document-model";
+import {
+  prepareExtractedInvoice,
+  withDerivedLinePrices,
+} from "../ingestPDF.js";
+import { deriveLinePrices } from "../invoiceFormat.js";
 
 export type ConfidenceLevel = "high" | "medium" | "low";
 
@@ -63,46 +69,107 @@ export default function PDFReviewModal({
   pdfUrl = null,
 }: PDFReviewModalProps) {
   // Snapshot the extracted data into editable state when the modal opens
-  // for a new result. `useMemo` gives us a stable initial value tied to the
-  // identity of `reviewData` — re-runs only when the parent passes a fresh
-  // payload.
-  const initialEdited = useMemo(
-    () => (reviewData ? deepClone(reviewData.invoiceData) : {}),
-    [reviewData],
+  // for a new result, keyed on the identity of `reviewData`.
+  const [edited, setEdited] = useState<Record<string, unknown>>(() =>
+    snapshotInvoiceData(reviewData),
   );
-  const [edited, setEdited] = useState<Record<string, any>>(initialEdited);
+  // Why the last Accept was refused (the values that cannot be applied).
+  const [acceptErrors, setAcceptErrors] = useState<string[]>([]);
 
-  // Reset when the underlying review payload changes (new upload).
-  React.useEffect(() => {
-    setEdited(initialEdited);
-  }, [initialEdited]);
+  // Reset when the underlying review payload changes (new upload). Adjusted
+  // during render so the fields never show the previous payload's values.
+  const [snapshotSource, setSnapshotSource] = useState(reviewData);
+  if (reviewData !== snapshotSource) {
+    setSnapshotSource(reviewData);
+    setEdited(snapshotInvoiceData(reviewData));
+    setAcceptErrors([]);
+  }
 
-  if (!open) return null;
-  // Review mode needs extracted data; view-only mode just needs a PDF.
-  if (!viewOnly && !reviewData) return null;
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const visible = open && (viewOnly || reviewData !== null);
+  const canClose = viewOnly || !isApplying;
 
-  const pdfSrc = pdfUrl
-    ? pdfUrl
-    : base64Pdf
-      ? `data:application/pdf;base64,${base64Pdf}#toolbar=0&navpanes=0`
-      : null;
+  // Escape closes the dialog (as the close button does).
+  useEffect(() => {
+    if (!visible || !canClose) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onReject();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [visible, canClose, onReject]);
+
+  // Move focus into the dialog when it opens.
+  useEffect(() => {
+    if (visible) dialogRef.current?.focus();
+  }, [visible]);
+
+  if (!visible) return null;
 
   const updateField = (path: string, value: unknown) => {
+    setAcceptErrors([]);
     setEdited((prev) => setPath(deepClone(prev), path, value));
   };
 
-  const handleAccept = () => onAccept(edited);
+  /** Sets a number of line `index` and re-derives that line's totals. */
+  const updateLineNumber = (
+    index: number,
+    field: "quantity" | "unitPriceTaxExcl" | "taxPercent",
+    value: number,
+  ) => {
+    setAcceptErrors([]);
+    setEdited((prev) => {
+      const next = deepClone(prev);
+      const items = Array.isArray(next.lineItems) ? next.lineItems : [];
+      const entry: unknown = items[index];
+      const item = isRecord(entry) ? entry : {};
+      item[field] = value;
+      const quantity = numberOrZero(item.quantity);
+      const unitPriceTaxExcl = numberOrZero(item.unitPriceTaxExcl);
+      const taxPercent = numberOrZero(item.taxPercent);
+      Object.assign(
+        item,
+        { quantity, unitPriceTaxExcl, taxPercent },
+        deriveLinePrices(quantity, unitPriceTaxExcl, taxPercent),
+      );
+      items[index] = item;
+      next.lineItems = items;
+      return next;
+    });
+  };
+
+  // Check every value before handing the invoice to the editor, so an
+  // invalid one is reported here and nothing is half applied.
+  const handleAccept = () => {
+    const { errors } = prepareExtractedInvoice(edited);
+    setAcceptErrors(errors);
+    if (errors.length === 0) onAccept(edited);
+  };
 
   // View-only mode: full-width PDF preview with a single close action. Used by
   // "View Uploaded Invoice" to show the stored base invoice without the
   // extracted-fields panel, warnings, or accept/reject footer.
   if (viewOnly) {
     return createPortal(
-      <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-foreground/40 backdrop-blur-sm p-4">
-        <div className="bg-card rounded-2xl shadow-lg w-full max-w-7xl h-full max-h-[calc(100vh-2rem)] flex flex-col overflow-hidden">
-          <header className="flex items-center justify-between border-b border-border px-6 py-4">
-            <div>
-              <h2 className="text-xl font-semibold text-foreground">
+      <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-foreground/40 backdrop-blur-sm p-0 sm:p-4">
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          tabIndex={-1}
+          className="bg-card sm:rounded-2xl shadow-lg w-full max-w-7xl h-full sm:max-h-[calc(100vh-2rem)] flex flex-col overflow-hidden focus:outline-none"
+        >
+          <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 md:px-6 md:py-4">
+            <div className="min-w-0">
+              <h2
+                id={titleId}
+                className="text-lg md:text-xl font-semibold text-foreground truncate"
+              >
                 {fileName}
               </h2>
               <p className="text-sm text-muted-foreground mt-0.5">
@@ -110,21 +177,16 @@ export default function PDFReviewModal({
               </p>
             </div>
             <button
+              type="button"
               onClick={onReject}
-              className="text-muted-foreground hover:text-foreground"
+              className="text-muted-foreground hover:text-foreground shrink-0"
               aria-label="Close"
             >
               <X className="w-5 h-5" />
             </button>
           </header>
           <div className="flex-1 min-h-0 bg-background">
-            {pdfSrc ? (
-              <iframe src={pdfSrc} title={fileName} className="w-full h-full" />
-            ) : (
-              <div className="flex items-center justify-center h-full text-muted-foreground">
-                No preview available
-              </div>
-            )}
+            <PdfFrame base64Pdf={base64Pdf} pdfUrl={pdfUrl} title={fileName} />
           </div>
         </div>
       </div>,
@@ -139,12 +201,22 @@ export default function PDFReviewModal({
   // ancestor (Connect's editor frame creates a containing block for `fixed`
   // descendants, which otherwise traps the modal and hides the footer).
   return createPortal(
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-foreground/40 backdrop-blur-sm p-4">
-      <div className="bg-card rounded-2xl shadow-lg w-full max-w-7xl h-full max-h-[calc(100vh-2rem)] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-foreground/40 backdrop-blur-sm p-0 sm:p-4">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="bg-card sm:rounded-2xl shadow-lg w-full max-w-7xl h-full sm:max-h-[calc(100vh-2rem)] flex flex-col overflow-hidden focus:outline-none"
+      >
         {/* Header */}
-        <header className="flex items-center justify-between border-b border-border px-6 py-4">
-          <div>
-            <h2 className="text-xl font-semibold text-foreground">
+        <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 md:px-6 md:py-4">
+          <div className="min-w-0">
+            <h2
+              id={titleId}
+              className="text-lg md:text-xl font-semibold text-foreground"
+            >
               Review extracted invoice
             </h2>
             <p className="text-sm text-muted-foreground mt-0.5">
@@ -153,9 +225,10 @@ export default function PDFReviewModal({
             </p>
           </div>
           <button
+            type="button"
             onClick={onReject}
             disabled={isApplying}
-            className="text-muted-foreground hover:text-foreground disabled:opacity-50"
+            className="text-muted-foreground hover:text-foreground disabled:opacity-50 shrink-0"
             aria-label="Close"
           >
             <X className="w-5 h-5" />
@@ -172,21 +245,15 @@ export default function PDFReviewModal({
           />
         )}
 
-        {/* Body — split pane */}
-        <div className="flex-1 flex min-h-0">
+        {/* Body — split pane on md+, stacked (PDF above the fields) below */}
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
           {/* PDF preview */}
-          <div className="w-1/2 bg-background border-r border-border">
-            {pdfSrc ? (
-              <iframe src={pdfSrc} title={fileName} className="w-full h-full" />
-            ) : (
-              <div className="flex items-center justify-center h-full text-muted-foreground">
-                No preview available
-              </div>
-            )}
+          <div className="h-[45vh] shrink-0 md:h-auto md:shrink md:w-1/2 bg-background border-b md:border-b-0 md:border-r border-border">
+            <PdfFrame base64Pdf={base64Pdf} pdfUrl={pdfUrl} title={fileName} />
           </div>
 
           {/* Fields panel */}
-          <div className="w-1/2 overflow-y-auto px-6 py-5 space-y-6">
+          <div className="md:w-1/2 md:overflow-y-auto px-4 py-4 md:px-6 md:py-5 space-y-6">
             <Section title="Invoice">
               <FieldRow
                 label="Invoice number"
@@ -267,14 +334,32 @@ export default function PDFReviewModal({
               showPaymentRouting={false}
             />
 
-            <LineItemsSection edited={edited} onChange={updateField} />
+            <LineItemsSection
+              edited={edited}
+              onChange={updateField}
+              onNumberChange={updateLineNumber}
+            />
           </div>
         </div>
 
         {/* Footer */}
-        <footer className="border-t border-border px-6 py-4 flex items-center justify-between bg-muted">
+        <footer className="border-t border-border px-4 py-3 md:px-6 md:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-muted">
           <div className="text-xs text-muted-foreground">
-            {reviewData.invalidFields.length > 0 ? (
+            {acceptErrors.length > 0 ? (
+              <div role="alert" className="text-destructive space-y-0.5">
+                <p className="font-semibold">
+                  Fix{" "}
+                  {acceptErrors.length === 1 ? "this value" : "these values"}{" "}
+                  before applying:
+                </p>
+                {acceptErrors.slice(0, 4).map((message) => (
+                  <p key={message}>{message}</p>
+                ))}
+                {acceptErrors.length > 4 && (
+                  <p>… and {acceptErrors.length - 4} more.</p>
+                )}
+              </div>
+            ) : reviewData.invalidFields.length > 0 ? (
               <span className="status-warning font-medium">
                 {reviewData.invalidFields.length} field
                 {reviewData.invalidFields.length === 1 ? "" : "s"} flagged —
@@ -284,18 +369,20 @@ export default function PDFReviewModal({
               <span>All high-stakes fields passed validation.</span>
             )}
           </div>
-          <div className="flex gap-3">
+          <div className="flex gap-3 shrink-0">
             <button
+              type="button"
               onClick={onReject}
               disabled={isApplying}
-              className="px-5 py-2 rounded-lg text-sm font-semibold text-foreground bg-card border border-border hover:bg-accent disabled:opacity-50"
+              className="flex-1 sm:flex-none px-5 py-2 rounded-lg text-sm font-semibold text-foreground bg-card border border-border hover:bg-accent disabled:opacity-50"
             >
               Reject
             </button>
             <button
+              type="button"
               onClick={handleAccept}
               disabled={isApplying}
-              className="px-5 py-2 rounded-lg text-sm font-semibold text-primary-foreground bg-primary hover:bg-primary/90 disabled:opacity-50 flex items-center gap-2"
+              className="flex-1 sm:flex-none px-5 py-2 rounded-lg text-sm font-semibold text-primary-foreground bg-primary hover:bg-primary/90 disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {isApplying && <Loader2 className="w-4 h-4 animate-spin" />}
               Accept & Apply
@@ -305,6 +392,55 @@ export default function PDFReviewModal({
       </div>
     </div>,
     document.body,
+  );
+}
+
+/** The PDF bytes of a base64 string. */
+function base64ToPdfBlob(base64: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: "application/pdf" });
+}
+
+/**
+ * The PDF preview. A `pdfUrl` is shown as given; a base64 PDF is shown
+ * through an object URL (a multi-MB `data:` URL is slow and some browsers
+ * refuse it in frames), revoked when the preview closes or changes.
+ */
+function PdfFrame({
+  base64Pdf,
+  pdfUrl,
+  title,
+}: {
+  base64Pdf: string | null;
+  pdfUrl: string | null;
+  title: string;
+}) {
+  const frameRef = useRef<HTMLIFrameElement>(null);
+
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (pdfUrl || !base64Pdf || !frame) return;
+    const url = URL.createObjectURL(base64ToPdfBlob(base64Pdf));
+    frame.src = `${url}#toolbar=0&navpanes=0`;
+    return () => URL.revokeObjectURL(url);
+  }, [base64Pdf, pdfUrl]);
+
+  if (!pdfUrl && !base64Pdf) {
+    return (
+      <div className="flex items-center justify-center h-full text-muted-foreground">
+        No preview available
+      </div>
+    );
+  }
+  return (
+    <iframe
+      ref={frameRef}
+      src={pdfUrl ?? undefined}
+      title={title}
+      className="w-full h-full"
+    />
   );
 }
 
@@ -340,7 +476,7 @@ function PartySection({
 }: {
   party: "issuer" | "payer";
   title: string;
-  edited: Record<string, any>;
+  edited: Record<string, unknown>;
   onChange: (path: string, value: unknown) => void;
   confidence: Record<string, FieldConfidence>;
   invalidFields: string[];
@@ -365,7 +501,7 @@ function PartySection({
         confidence={confidence}
         invalidFields={invalidFields}
       />
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <FieldRow
           label="City"
           path={`${prefix}.address.city`}
@@ -383,7 +519,7 @@ function PartySection({
           invalidFields={invalidFields}
         />
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <FieldRow
           label="State / Province"
           path={`${prefix}.address.stateProvince`}
@@ -465,7 +601,7 @@ function PartySection({
               invalidFields={invalidFields}
               mono
             />
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <FieldRow
                 label="BIC / SWIFT"
                 path={`${prefix}.paymentRouting.bank.BIC`}
@@ -503,11 +639,19 @@ function PartySection({
 function LineItemsSection({
   edited,
   onChange,
+  onNumberChange,
 }: {
-  edited: Record<string, any>;
+  edited: Record<string, unknown>;
   onChange: (path: string, value: unknown) => void;
+  onNumberChange: (
+    index: number,
+    field: "quantity" | "unitPriceTaxExcl" | "taxPercent",
+    value: number,
+  ) => void;
 }) {
-  const items: any[] = Array.isArray(edited.lineItems) ? edited.lineItems : [];
+  const items: unknown[] = Array.isArray(edited.lineItems)
+    ? edited.lineItems
+    : [];
   if (items.length === 0) {
     return (
       <Section title="Line items">
@@ -517,51 +661,68 @@ function LineItemsSection({
       </Section>
     );
   }
+  const linesTotal = items.reduce<number>((sum, entry) => {
+    const total = isRecord(entry) ? entry.totalPriceTaxIncl : undefined;
+    return typeof total === "number" && Number.isFinite(total)
+      ? sum + total
+      : sum;
+  }, 0);
   return (
     <Section title={`Line items (${items.length})`}>
       <div className="space-y-2">
-        {items.map((item, idx) => (
-          <div
-            key={item.id ?? idx}
-            className="p-3 rounded-lg border border-border bg-card"
-          >
-            <input
-              className="w-full text-sm font-medium border-0 focus:ring-0 px-0 py-0.5 bg-transparent text-foreground placeholder:text-muted-foreground"
-              value={item.description ?? ""}
-              onChange={(e) =>
-                onChange(`lineItems.${idx}.description`, e.target.value)
+        {items.map((entry, idx) => {
+          const item = isRecord(entry) ? entry : {};
+          return (
+            <div
+              key={
+                typeof item.id === "string" || typeof item.id === "number"
+                  ? item.id
+                  : idx
               }
-              placeholder="(no description)"
-            />
-            <div className="grid grid-cols-4 gap-2 mt-2 text-xs">
-              <NumberCell
-                label="Qty"
-                value={item.quantity}
-                onChange={(v) => onChange(`lineItems.${idx}.quantity`, v)}
-              />
-              <NumberCell
-                label="Unit (excl)"
-                value={item.unitPriceTaxExcl}
-                onChange={(v) =>
-                  onChange(`lineItems.${idx}.unitPriceTaxExcl`, v)
+              className="p-3 rounded-lg border border-border bg-card"
+            >
+              <input
+                aria-label={`Line ${idx + 1} description`}
+                className="w-full text-sm font-medium border-0 focus:ring-0 px-0 py-0.5 bg-transparent text-foreground placeholder:text-muted-foreground"
+                value={toInputValue(item.description)}
+                onChange={(e) =>
+                  onChange(`lineItems.${idx}.description`, e.target.value)
                 }
+                placeholder="(no description)"
               />
-              <NumberCell
-                label="Tax %"
-                value={item.taxPercent}
-                onChange={(v) => onChange(`lineItems.${idx}.taxPercent`, v)}
-              />
-              <NumberCell
-                label="Total (incl)"
-                value={item.totalPriceTaxIncl}
-                onChange={(v) =>
-                  onChange(`lineItems.${idx}.totalPriceTaxIncl`, v)
-                }
-              />
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-2 text-xs">
+                <NumberCell
+                  label="Qty"
+                  value={item.quantity}
+                  onChange={(v) => onNumberChange(idx, "quantity", v)}
+                />
+                <NumberCell
+                  label="Unit (excl)"
+                  value={item.unitPriceTaxExcl}
+                  onChange={(v) => onNumberChange(idx, "unitPriceTaxExcl", v)}
+                />
+                <NumberCell
+                  label="Tax %"
+                  value={item.taxPercent}
+                  onChange={(v) => onNumberChange(idx, "taxPercent", v)}
+                />
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-foreground">Total (incl)</span>
+                  <output className="px-1.5 py-1 text-foreground tabular-nums">
+                    {formatComputed(item.totalPriceTaxIncl)}
+                  </output>
+                </div>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
+      <p className="text-xs text-muted-foreground text-right">
+        Lines total (incl. tax):{" "}
+        <span className="font-semibold text-foreground tabular-nums">
+          {formatComputed(linesTotal)}
+        </span>
+      </p>
     </Section>
   );
 }
@@ -600,9 +761,10 @@ function FieldRow({
 }: {
   label: string;
   path: string;
-  edited: Record<string, any>;
+  edited: Record<string, unknown>;
   onChange: (path: string, value: unknown) => void;
-  confidence: Record<string, FieldConfidence>;
+  /** Only some paths have a confidence entry. */
+  confidence: Partial<Record<string, FieldConfidence>>;
   invalidFields: string[];
   type?: "text" | "number";
   mono?: boolean;
@@ -631,7 +793,7 @@ function FieldRow({
             ? "border-destructive/50 bg-destructive/10 focus:border-destructive focus:ring-destructive/30 status-warning"
             : "border-input focus:border-ring focus:ring-ring"
         } ${mono ? "font-mono" : ""}`}
-        value={value == null ? "" : String(value)}
+        value={toInputValue(value)}
         placeholder="(not extracted)"
         onChange={(e) =>
           onChange(
@@ -727,28 +889,80 @@ function deepClone<T>(obj: T): T {
   return JSON.parse(JSON.stringify(obj)) as T;
 }
 
-function getPath(obj: Record<string, any>, path: string): unknown {
+/**
+ * The editable copy of the extracted invoice. Each line gets a stable id (so
+ * a retried Accept cannot add it twice) and the totals the apply will use.
+ */
+function snapshotInvoiceData(
+  reviewData: PDFReviewData | null,
+): Record<string, unknown> {
+  if (!reviewData) return {};
+  const snapshot = deepClone<Record<string, unknown>>(reviewData.invoiceData);
+  if (Array.isArray(snapshot.lineItems)) {
+    const seen = new Set<string>();
+    snapshot.lineItems = snapshot.lineItems.map((entry: unknown) => {
+      if (!isRecord(entry)) return entry;
+      const id =
+        typeof entry.id === "string" && entry.id && !seen.has(entry.id)
+          ? entry.id
+          : generateId();
+      seen.add(id);
+      return withDerivedLinePrices({ ...entry, id });
+    });
+  }
+  return snapshot;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object";
+}
+
+function numberOrZero(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+/** A computed amount for display: up to 4 decimals, no float noise. */
+function formatComputed(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 4,
+  });
+}
+
+/** Renders an extracted JSON value as text for an `<input value>`. */
+function toInputValue(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  return JSON.stringify(value);
+}
+
+function getPath(obj: Record<string, unknown>, path: string): unknown {
   return path
     .split(".")
-    .reduce<any>(
-      (acc, k) => (acc != null && typeof acc === "object" ? acc[k] : undefined),
-      obj,
-    );
+    .reduce<unknown>((acc, k) => (isRecord(acc) ? acc[k] : undefined), obj);
 }
 
 function setPath(
-  obj: Record<string, any>,
+  obj: Record<string, unknown>,
   path: string,
   value: unknown,
-): Record<string, any> {
+): Record<string, unknown> {
   const keys = path.split(".");
-  let cursor: any = obj;
+  let cursor = obj;
   for (let i = 0; i < keys.length - 1; i++) {
     const k = keys[i];
-    if (cursor[k] == null || typeof cursor[k] !== "object") {
-      cursor[k] = {};
+    const next = cursor[k];
+    if (isRecord(next)) {
+      cursor = next;
+    } else {
+      const created: Record<string, unknown> = {};
+      cursor[k] = created;
+      cursor = created;
     }
-    cursor = cursor[k];
   }
   cursor[keys[keys.length - 1]] = value;
   return obj;

@@ -1,4 +1,4 @@
-import { generateMock } from "document-model";
+import { generateMock } from "document-model/mock";
 import {
   addLineItem,
   AddLineItemInputSchema,
@@ -92,7 +92,10 @@ describe("AttachmentsOperations", () => {
 
   it("clears the base invoice with null", () => {
     let document = utils.createDocument();
-    document = reducer(document, setBaseInvoice({ baseInvoice: BASE_INVOICE_PDF }));
+    document = reducer(
+      document,
+      setBaseInvoice({ baseInvoice: BASE_INVOICE_PDF }),
+    );
 
     document = reducer(document, setBaseInvoice({ baseInvoice: null }));
 
@@ -142,7 +145,9 @@ describe("AttachmentsOperations", () => {
       removeLineItemReceipt({ lineItemId: item.id, receipt: RECEIPT_1_PDF }),
     );
 
-    expect(document.state.global.lineItems[0].receipts).toEqual([RECEIPT_2_PDF]);
+    expect(document.state.global.lineItems[0].receipts).toEqual([
+      RECEIPT_2_PDF,
+    ]);
   });
 
   it("errors when adding a receipt to a missing line item", () => {
@@ -163,7 +168,10 @@ describe("AttachmentsOperations", () => {
 
     const updated = reducer(
       document,
-      removeLineItemReceipt({ lineItemId: "missing-id", receipt: RECEIPT_1_PDF }),
+      removeLineItemReceipt({
+        lineItemId: "missing-id",
+        receipt: RECEIPT_1_PDF,
+      }),
     );
 
     expect(updated.operations.global[0].error).toBe(
@@ -174,9 +182,9 @@ describe("AttachmentsOperations", () => {
   it("validates the AttachmentRef format via generated zod", () => {
     const baseSchema = SetBaseInvoiceInputSchema();
     // a well-formed ref and null (optional field) are accepted
-    expect(baseSchema.safeParse({ baseInvoice: BASE_INVOICE_PDF }).success).toBe(
-      true,
-    );
+    expect(
+      baseSchema.safeParse({ baseInvoice: BASE_INVOICE_PDF }).success,
+    ).toBe(true);
     expect(baseSchema.safeParse({ baseInvoice: null }).success).toBe(true);
     // plain filenames / URLs are NOT valid attachment refs
     expect(baseSchema.safeParse({ baseInvoice: "invoice.pdf" }).success).toBe(

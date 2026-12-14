@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 
 /**
  * The issuer and payer operations share identical logic (see
- * src/reducers/parties.ts), only differing in:
+ * modules/parties.ts), only differing in:
  *  - which `state.<party>` object is mutated
  *  - which field of `LegalEntityId` is populated by the `id` input
  *    (issuer -> corpRegId, payer -> taxId)
@@ -81,7 +81,10 @@ describe.each(parties)(
           email: "contact@example.com",
         });
         expect(entity.country).toBe("USA");
-        expect(entity.id).toEqual({ [idField]: "ID-123", [otherIdField]: null });
+        expect(entity.id).toEqual({
+          [idField]: "ID-123",
+          [otherIdField]: null,
+        });
         expect(entity.name).toBe("Acme Corp");
         expect(updated.operations.global[0].error).toBeUndefined();
       });
@@ -449,9 +452,7 @@ describe.each(parties)(
 
         const updated = reducer(document, editWallet({}));
 
-        expect(getParty(updated, party).paymentRouting?.wallet).toEqual(
-          before,
-        );
+        expect(getParty(updated, party).paymentRouting?.wallet).toEqual(before);
       });
 
       it("does not recreate paymentRouting.bank when only the wallet is edited after a bank already exists", () => {
@@ -501,9 +502,9 @@ describe("PartiesOperations – cross-party isolation", () => {
     document = reducer(document, editIssuerWallet({ chainId: "1" }));
 
     expect(document.operations.global).toHaveLength(8);
-    expect(document.operations.global.every((op) => op.error === undefined)).toBe(
-      true,
-    );
+    expect(
+      document.operations.global.every((op) => op.error === undefined),
+    ).toBe(true);
     expect(document.state.global.issuer.name).toBe("Issuer Co");
     expect(document.state.global.issuer.id).toEqual({
       corpRegId: "ISS-1",

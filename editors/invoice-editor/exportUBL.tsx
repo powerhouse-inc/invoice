@@ -1,4 +1,15 @@
-import type { InvoiceState, LegalEntity } from "document-models/invoice";
+import type {
+  InvoiceLineItem,
+  InvoiceState,
+  LegalEntity,
+} from "document-models/invoice";
+import {
+  calendarDate,
+  currencyDecimals,
+  formatDecimal,
+  roundTo,
+} from "./invoiceFormat.js";
+import { isFiatCurrency } from "./utils/utils.js";
 
 interface ExportUBLOptions {
   invoice: InvoiceState;
@@ -6,23 +17,47 @@ interface ExportUBLOptions {
   pdfBlob?: Blob;
 }
 
-// Helper function to format numbers with appropriate decimal places
-function formatNumber(value: number): string {
-  // Check if the value has decimal places
-  const hasDecimals = value % 1 !== 0;
+/** UNCL5305 VAT category: standard rated, or zero rated for a 0% line. */
+type VatCategory = "S" | "Z";
 
-  // If no decimals or only trailing zeros after 2 decimal places, show 2 decimal places
-  if (!hasDecimals || value.toFixed(5).endsWith("000")) {
-    return value.toFixed(2);
+interface VatBreakdown {
+  category: VatCategory;
+  percent: number;
+  taxableAmount: number;
+  taxAmount: number;
+}
+
+function vatCategory(taxPercent: number): VatCategory {
+  return taxPercent > 0 ? "S" : "Z";
+}
+
+function nonEmpty(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
+/** A Dutch Chamber of Commerce (KvK) number, the only id scheme 0106 names. */
+function isDutchKvK(id: string, country: string): boolean {
+  return country === "NL" && /^\d{8}$/.test(id);
+}
+
+/**
+ * The ISO 11649 structured creditor reference ("RF" + check digits +
+ * reference) for an invoice number, or `null` when the number has no
+ * letters or digits or more than the 21 the standard allows.
+ */
+export function creditorReference(invoiceNo: string): string | null {
+  const reference = invoiceNo.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  if (!reference || reference.length > 21) return null;
+  const digits = `${reference}RF00`
+    .split("")
+    .map((char) => (/\d/.test(char) ? char : String(char.charCodeAt(0) - 55)))
+    .join("");
+  let remainder = 0;
+  for (const digit of digits) {
+    remainder = (remainder * 10 + Number(digit)) % 97;
   }
-
-  // Otherwise, show actual decimal places up to 5
-  const stringValue = value.toString();
-  const decimalPart = stringValue.split(".")[1] || "";
-
-  // Determine how many decimal places to show (up to 5)
-  const decimalPlaces = Math.min(Math.max(2, decimalPart.length), 5);
-  return value.toFixed(decimalPlaces);
+  return `RF${String(98 - remainder).padStart(2, "0")}${reference}`;
 }
 
 export class UBLExporter {
@@ -39,17 +74,17 @@ export class UBLExporter {
    * @returns UBL XML string
    */
   async convertInvoiceToUBL(): Promise<string> {
-    const issueDate = this.formatDate(this.invoice.dateIssued ?? null);
-    const dueDate = this.formatDate(this.invoice.dateDue ?? null);
+    const issueDate = calendarDate(this.invoice.dateIssued) ?? "";
+    const dueDate = calendarDate(this.invoice.dateDue);
 
     // Generate PDF attachment section first
     const pdfAttachmentSection = await this.generatePDFAttachment();
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<Invoice xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" 
-         xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" 
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" 
-         xsi:schemaLocation="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2 UBL-Invoice-2.1.xsd" 
+<Invoice xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+         xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2 UBL-Invoice-2.1.xsd"
          xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2">
   <cbc:UBLVersionID>2.1</cbc:UBLVersionID>
   <cbc:ID>${this.escapeXml(this.invoice.invoiceNo || "")}</cbc:ID>
@@ -57,10 +92,10 @@ export class UBLExporter {
   ${dueDate ? `<cbc:DueDate>${dueDate}</cbc:DueDate>` : ""}
   <cbc:InvoiceTypeCode listID="UNCL1001" listAgencyID="6">380</cbc:InvoiceTypeCode>
   <cbc:DocumentCurrencyCode listID="ISO4217" listAgencyID="6">${this.escapeXml(this.invoice.currency || "")}</cbc:DocumentCurrencyCode>
-  ${this.invoice.payer?.name ? `<cbc:BuyerReference>${this.escapeXml(this.invoice.payer.name)}</cbc:BuyerReference>` : ""}
+  ${this.invoice.payer.name ? `<cbc:BuyerReference>${this.escapeXml(this.invoice.payer.name)}</cbc:BuyerReference>` : ""}
   ${pdfAttachmentSection}
-  ${this.generateSupplierParty(this.invoice.issuer)}
-  ${this.generateCustomerParty(this.invoice.payer)}
+  ${this.generateParty("AccountingSupplierParty", this.invoice.issuer)}
+  ${this.generateParty("AccountingCustomerParty", this.invoice.payer)}
   ${this.generatePaymentMeans()}
   ${this.generatePaymentTerms()}
   ${this.generateTaxSummary()}
@@ -93,27 +128,13 @@ export class UBLExporter {
 
     // Create download link and trigger click
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(blob);
+    link.href = url;
     link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-  }
-
-  /**
-   * Format date as YYYY-MM-DD for UBL format
-   */
-  private formatDate(dateString: string | null): string {
-    if (!dateString) return "";
-
-    try {
-      const date = new Date(dateString);
-      if (isNaN(date.getTime())) return "";
-
-      return date.toISOString().split("T")[0];
-    } catch (e) {
-      return "";
-    }
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
 
   /**
@@ -128,42 +149,163 @@ export class UBLExporter {
       .replace(/'/g, "&apos;");
   }
 
+  private get currency(): string {
+    return this.invoice.currency || "";
+  }
+
+  /** `currencyID="…"`, escaped. */
+  private currencyAttr(): string {
+    return `currencyID="${this.escapeXml(this.currency)}"`;
+  }
+
+  /** Decimals of a UBL amount: the currency's, at most 2 (EN 16931 BR-DEC). */
+  private get amountDecimals(): number {
+    return Math.min(2, currencyDecimals(this.currency));
+  }
+
+  private amount(value: number): string {
+    return formatDecimal(value, this.amountDecimals, this.amountDecimals);
+  }
+
+  /** The line net amount (BT-131), rounded; document totals add these up. */
+  private lineNetAmount(item: InvoiceLineItem): number {
+    return roundTo(item.quantity * item.unitPriceTaxExcl, this.amountDecimals);
+  }
+
+  /** The VAT breakdown per category and rate (BG-23), from rounded line amounts. */
+  private vatBreakdown(): VatBreakdown[] {
+    const groups = new Map<string, VatBreakdown>();
+    for (const item of this.invoice.lineItems) {
+      const percent = item.taxPercent || 0;
+      const category = vatCategory(percent);
+      const key = `${category}:${percent}`;
+      const group = groups.get(key) ?? {
+        category,
+        percent,
+        taxableAmount: 0,
+        taxAmount: 0,
+      };
+      group.taxableAmount = roundTo(
+        group.taxableAmount + this.lineNetAmount(item),
+        this.amountDecimals,
+      );
+      groups.set(key, group);
+    }
+    for (const group of groups.values()) {
+      group.taxAmount =
+        group.category === "Z"
+          ? 0
+          : roundTo(
+              (group.taxableAmount * group.percent) / 100,
+              this.amountDecimals,
+            );
+    }
+    return [...groups.values()];
+  }
+
   /**
-   * Generate the AccountingSupplierParty section
+   * The document totals (BG-22) per EN 16931: the sums of the rounded line
+   * and VAT amounts. The payable amount is the invoice total the editor and
+   * the payment flows use; a cent of difference goes in the rounding amount.
    */
-  private generateSupplierParty(issuer: LegalEntity | null): string {
-    if (!issuer) return "";
+  private monetaryTotals() {
+    const decimals = this.amountDecimals;
+    const lineExtension = roundTo(
+      this.invoice.lineItems.reduce(
+        (sum, item) => sum + this.lineNetAmount(item),
+        0,
+      ),
+      decimals,
+    );
+    const taxTotal = roundTo(
+      this.vatBreakdown().reduce((sum, group) => sum + group.taxAmount, 0),
+      decimals,
+    );
+    const taxInclusive = roundTo(lineExtension + taxTotal, decimals);
+    const payable = roundTo(
+      this.invoice.lineItems.reduce(
+        (sum, item) => sum + item.quantity * item.unitPriceTaxIncl,
+        0,
+      ),
+      decimals,
+    );
+    const rounding = roundTo(payable - taxInclusive, decimals);
+    return { lineExtension, taxTotal, taxInclusive, rounding, payable };
+  }
 
-    const taxId = issuer.id?.taxId;
-    const corpRegId = issuer.id?.corpRegId;
-    const companyId = taxId || corpRegId;
+  /**
+   * The ids of a party: its VAT identifier (`taxId`, else the id the editor
+   * stores as `corpRegId`), its registration id, and whether that is a KvK
+   * number (the only id labelled with scheme 0106).
+   */
+  private partyIds(party: LegalEntity) {
+    const country = (
+      party.address?.country ||
+      party.country ||
+      ""
+    ).toUpperCase();
+    const taxId = nonEmpty(party.id?.taxId);
+    const corpRegId = nonEmpty(party.id?.corpRegId);
+    const kvk =
+      [corpRegId, taxId].find((id) => id && isDutchKvK(id, country)) ?? null;
+    const vatId = [taxId, corpRegId].find((id) => id && id !== kvk) ?? null;
+    return { country, vatId, registrationId: corpRegId ?? kvk, kvk };
+  }
 
-    return `<cac:AccountingSupplierParty>
+  /**
+   * Generate the AccountingSupplierParty / AccountingCustomerParty section
+   */
+  private generateParty(
+    element: "AccountingSupplierParty" | "AccountingCustomerParty",
+    party: LegalEntity | null,
+  ): string {
+    if (!party) return "";
+    const { country, vatId, registrationId, kvk } = this.partyIds(party);
+    const email = nonEmpty(party.contactInfo?.email);
+    const tel = nonEmpty(party.contactInfo?.tel);
+    const address = party.address;
+
+    const endpoint = kvk
+      ? `<cbc:EndpointID schemeID="0106">${this.escapeXml(kvk)}</cbc:EndpointID>`
+      : email
+        ? `<cbc:EndpointID schemeID="EM">${this.escapeXml(email)}</cbc:EndpointID>`
+        : "";
+    const registration = registrationId
+      ? `<cbc:CompanyID${registrationId === kvk ? ' schemeID="0106"' : ""}>${this.escapeXml(registrationId)}</cbc:CompanyID>`
+      : "";
+    const optional = (tag: string, value: string | null | undefined) => {
+      const text = nonEmpty(value);
+      return text ? `<cbc:${tag}>${this.escapeXml(text)}</cbc:${tag}>` : "";
+    };
+
+    return `<cac:${element}>
   <cac:Party>
-    ${companyId ? `<cbc:EndpointID schemeID="0106">${this.escapeXml(companyId)}</cbc:EndpointID>` : ""}
+    ${endpoint}
     ${
-      issuer.name
+      party.name
         ? `<cac:PartyName>
-      <cbc:Name>${this.escapeXml(issuer.name)}</cbc:Name>
+      <cbc:Name>${this.escapeXml(party.name)}</cbc:Name>
     </cac:PartyName>`
         : ""
     }
     <cac:PostalAddress>
-      ${issuer.address?.streetAddress ? `<cbc:StreetName>${this.escapeXml(issuer.address?.streetAddress)}</cbc:StreetName>` : ""}
-      ${issuer.address?.city ? `<cbc:CityName>${this.escapeXml(issuer.address?.city)}</cbc:CityName>` : ""}
-      ${issuer.address?.postalCode ? `<cbc:PostalZone>${this.escapeXml(issuer.address?.postalCode)}</cbc:PostalZone>` : ""}
+      ${optional("StreetName", address?.streetAddress)}
+      ${optional("AdditionalStreetName", address?.extendedAddress)}
+      ${optional("CityName", address?.city)}
+      ${optional("PostalZone", address?.postalCode)}
+      ${optional("CountrySubentity", address?.stateProvince)}
       ${
-        issuer.country
+        country
           ? `<cac:Country>
-        <cbc:IdentificationCode listID="ISO3166-1:Alpha2" listAgencyID="6">${this.escapeXml(issuer.country)}</cbc:IdentificationCode>
+        <cbc:IdentificationCode listID="ISO3166-1:Alpha2" listAgencyID="6">${this.escapeXml(country)}</cbc:IdentificationCode>
       </cac:Country>`
           : ""
       }
     </cac:PostalAddress>
     ${
-      taxId && issuer.country
+      vatId
         ? `<cac:PartyTaxScheme>
-      <cbc:CompanyID schemeID="${issuer.country}:VAT">${this.escapeXml(taxId)}</cbc:CompanyID>
+      <cbc:CompanyID>${this.escapeXml(vatId)}</cbc:CompanyID>
       <cac:TaxScheme>
         <cbc:ID schemeID="UN/ECE 5153">VAT</cbc:ID>
       </cac:TaxScheme>
@@ -171,75 +313,51 @@ export class UBLExporter {
         : ""
     }
     <cac:PartyLegalEntity>
-      <cbc:RegistrationName>${this.escapeXml(issuer.name || "")}</cbc:RegistrationName>
-      ${companyId ? `<cbc:CompanyID schemeID="0106">${this.escapeXml(companyId)}</cbc:CompanyID>` : ""}
+      <cbc:RegistrationName>${this.escapeXml(party.name || "")}</cbc:RegistrationName>
+      ${registration}
     </cac:PartyLegalEntity>
     ${
-      issuer.contactInfo?.email
+      email || tel
         ? `<cac:Contact>
-      <cbc:ElectronicMail>${this.escapeXml(issuer.contactInfo.email)}</cbc:ElectronicMail>
+      ${optional("Telephone", tel)}
+      ${optional("ElectronicMail", email)}
     </cac:Contact>`
         : ""
     }
   </cac:Party>
-</cac:AccountingSupplierParty>`;
+</cac:${element}>`;
   }
 
-  /**
-   * Generate the AccountingCustomerParty section
-   */
-  private generateCustomerParty(payer: LegalEntity | null): string {
-    if (!payer) return "";
-
-    return `<cac:AccountingCustomerParty>
-  <cac:Party>
-    ${
-      payer.name
-        ? `<cac:PartyName>
-      <cbc:Name>${this.escapeXml(payer.name)}</cbc:Name>
-    </cac:PartyName>`
-        : ""
-    }
-    <cac:PostalAddress>
-      ${payer.address?.streetAddress ? `<cbc:StreetName>${this.escapeXml(payer.address?.streetAddress)}</cbc:StreetName>` : ""}
-      ${payer.address?.city ? `<cbc:CityName>${this.escapeXml(payer.address?.city)}</cbc:CityName>` : ""}
-      ${payer.address?.postalCode ? `<cbc:PostalZone>${this.escapeXml(payer.address?.postalCode)}</cbc:PostalZone>` : ""}
-      ${
-        payer.country
-          ? `<cac:Country>
-        <cbc:IdentificationCode listID="ISO3166-1:Alpha2" listAgencyID="6">${this.escapeXml(payer.country)}</cbc:IdentificationCode>
-      </cac:Country>`
-          : ""
-      }
-    </cac:PostalAddress>
-    <cac:PartyLegalEntity>
-      <cbc:RegistrationName>${this.escapeXml(payer.name || "")}</cbc:RegistrationName>
-    </cac:PartyLegalEntity>
-    ${
-      payer.contactInfo?.email
-        ? `<cac:Contact>
-    </cac:Contact>`
-        : ""
-    }
-  </cac:Party>
-</cac:AccountingCustomerParty>`;
+  /** Whether the invoice is paid by bank transfer (fiat) rather than on chain. */
+  private get isFiat(): boolean {
+    return isFiatCurrency(this.currency);
   }
 
   /**
    * Generate payment terms section
    */
   private generatePaymentTerms(): string {
-    const dueDate = this.formatDate(this.invoice.dateDue ?? null);
-    const amount = this.invoice.lineItems.reduce(
-      (sum, item) => sum + item.totalPriceTaxIncl,
-      0,
-    );
-    const currency = this.invoice.currency;
-    const paymentRef = `RF47${this.invoice.invoiceNo?.replace(/[^a-zA-Z0-9]/g, "")}`;
-
+    const dueDate = calendarDate(this.invoice.dateDue);
+    const currency = this.currency;
     if (!dueDate || !currency) return "";
 
-    const note = `We kindly request you to pay the above amount of ${currency}${amount} before ${dueDate} to our bank account with the description ${paymentRef}. For questions you can contact us by email.`;
+    const { payable } = this.monetaryTotals();
+    const bank = this.invoice.issuer.paymentRouting?.bank;
+    const wallet = this.invoice.issuer.paymentRouting?.wallet;
+    const paymentRef = creditorReference(this.invoice.invoiceNo || "");
+
+    let destination = "";
+    if (this.isFiat && bank?.accountNum) {
+      destination = paymentRef
+        ? ` to our bank account with the payment reference ${paymentRef}`
+        : " to our bank account";
+    } else if (!this.isFiat && wallet?.address) {
+      destination = ` to our wallet ${wallet.address}${wallet.chainName ? ` on ${wallet.chainName}` : ""}`;
+    }
+    const contact = this.invoice.issuer.contactInfo?.email
+      ? " For questions you can contact us by email."
+      : "";
+    const note = `We kindly request you to pay the above amount of ${this.amount(payable)} ${currency} before ${dueDate}${destination}.${contact}`;
 
     return `<cac:PaymentTerms>
       <cbc:Note>${this.escapeXml(note)}</cbc:Note>
@@ -250,19 +368,23 @@ export class UBLExporter {
    * Generate the PaymentMeans section with bank details
    */
   private generatePaymentMeans(): string {
-    const bank = this.invoice.issuer?.paymentRouting?.bank;
-    if (!bank?.accountNum) return "";
+    // Bank details only for a fiat invoice: a crypto invoice is paid to the
+    // wallet (see the payment terms), whatever bank details are stored.
+    const bank = this.invoice.issuer.paymentRouting?.bank;
+    if (!this.isFiat || !bank?.accountNum) return "";
 
-    const dueDate = this.formatDate(this.invoice.dateDue ?? null);
-    // Generate a payment reference based on invoice number
-    const paymentRef = `RF47${this.invoice.invoiceNo?.replace(/[^a-zA-Z0-9]/g, "")}`;
+    const dueDate = calendarDate(this.invoice.dateDue);
+    // ISO 11649 creditor reference built from the invoice number
+    const paymentRef = creditorReference(this.invoice.invoiceNo || "");
+    const account = bank.accountNum.replace(/\s+/g, "");
+    const isIban = /^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/i.test(account);
 
     return `<cac:PaymentMeans>
       <cbc:PaymentMeansCode listID="UNCL4461" listAgencyID="6">30</cbc:PaymentMeansCode>
       ${dueDate ? `<cbc:PaymentDueDate>${dueDate}</cbc:PaymentDueDate>` : ""}
       ${paymentRef ? `<cbc:PaymentID>${this.escapeXml(paymentRef)}</cbc:PaymentID>` : ""}
       <cac:PayeeFinancialAccount>
-        <cbc:ID schemeID="IBAN">${this.escapeXml(bank.accountNum)}</cbc:ID>
+        <cbc:ID${isIban ? ' schemeID="IBAN"' : ""}>${this.escapeXml(isIban ? account : bank.accountNum)}</cbc:ID>
         ${
           bank.BIC || bank.SWIFT
             ? `<cac:FinancialInstitutionBranch>
@@ -280,103 +402,49 @@ export class UBLExporter {
    * Generate tax summary section
    */
   private generateTaxSummary(): string {
-    if (!this.invoice.currency) return "";
-    const currency = this.invoice.currency;
-    const taxGroups = new Map<number, number>();
+    if (!this.currency) return "";
+    const breakdown = this.vatBreakdown();
+    if (breakdown.length === 0) return "";
+    const { taxTotal } = this.monetaryTotals();
 
-    // Group tax amounts by tax rate
-    for (const item of this.invoice.lineItems) {
-      const taxRate = item.taxPercent;
-      const taxAmount = item.totalPriceTaxIncl - item.totalPriceTaxExcl;
-
-      if (taxGroups.has(taxRate)) {
-        taxGroups.set(taxRate, (taxGroups.get(taxRate) || 0) + taxAmount);
-      } else {
-        taxGroups.set(taxRate, taxAmount);
-      }
-    }
-
-    if (taxGroups.size === 0) return "";
-
-    const taxTotalAmount = Array.from(taxGroups.values()).reduce(
-      (sum, amount) => sum + amount,
-      0,
-    );
-
-    // Add tax totals
-    let xml = `<cac:TaxTotal>
-<cbc:TaxAmount currencyID="${this.escapeXml(currency)}">${formatNumber(taxTotalAmount)}</cbc:TaxAmount>`;
-
-    // Add tax subtotals for each tax rate
-    const taxSubtotals: Record<
-      string,
-      { taxableAmount: number; taxAmount: number }
-    > = {};
-
-    for (const item of this.invoice.lineItems) {
-      const taxRate = item.taxPercent.toString();
-      const taxableAmount = item.totalPriceTaxExcl;
-      const taxAmount = item.totalPriceTaxIncl - item.totalPriceTaxExcl;
-
-      if (taxSubtotals[taxRate]) {
-        taxSubtotals[taxRate].taxableAmount += taxableAmount;
-        taxSubtotals[taxRate].taxAmount += taxAmount;
-      } else {
-        taxSubtotals[taxRate] = { taxableAmount, taxAmount };
-      }
-    }
-
-    // Add tax subtotals for each tax rate
-    for (const [taxRate, { taxableAmount, taxAmount }] of Object.entries(
-      taxSubtotals,
-    )) {
-      xml += `
+    const subtotals = breakdown
+      .map(
+        ({ category, percent, taxableAmount, taxAmount }) => `
 <cac:TaxSubtotal>
-<cbc:TaxableAmount currencyID="${this.escapeXml(currency)}">${formatNumber(taxableAmount)}</cbc:TaxableAmount>
-<cbc:TaxAmount currencyID="${this.escapeXml(currency)}">${formatNumber(taxAmount)}</cbc:TaxAmount>
+<cbc:TaxableAmount ${this.currencyAttr()}>${this.amount(taxableAmount)}</cbc:TaxableAmount>
+<cbc:TaxAmount ${this.currencyAttr()}>${this.amount(taxAmount)}</cbc:TaxAmount>
 <cac:TaxCategory>
-<cbc:ID schemeID="UNCL5305">S</cbc:ID>
-<cbc:Percent>${taxRate}</cbc:Percent>
+<cbc:ID schemeID="UNCL5305">${category}</cbc:ID>
+<cbc:Percent>${formatDecimal(percent, 4)}</cbc:Percent>
 <cac:TaxScheme>
 <cbc:ID schemeID="UN/ECE 5153">VAT</cbc:ID>
 </cac:TaxScheme>
 </cac:TaxCategory>
-</cac:TaxSubtotal>`;
-    }
+</cac:TaxSubtotal>`,
+      )
+      .join("");
 
-    xml += `
+    return `<cac:TaxTotal>
+<cbc:TaxAmount ${this.currencyAttr()}>${this.amount(taxTotal)}</cbc:TaxAmount>${subtotals}
 </cac:TaxTotal>`;
-
-    return xml;
   }
 
   /**
    * Generate the LegalMonetaryTotal section
    */
   private generateLegalMonetaryTotal(): string {
-    if (!this.invoice.currency) return "";
-    const currency = this.invoice.currency;
-
-    // Calculate totals
-    const lineExtensionAmount = this.invoice.lineItems.reduce(
-      (sum, item) => sum + item.totalPriceTaxExcl,
-      0,
-    );
-
-    const taxExclusiveAmount = lineExtensionAmount;
-    const taxInclusiveAmount = this.invoice.lineItems.reduce(
-      (sum, item) => sum + item.totalPriceTaxIncl,
-      0,
-    );
-    const allowanceTotalAmount = 0; // Add if we implement allowances
-    const payableAmount = taxInclusiveAmount;
+    if (!this.currency) return "";
+    const { lineExtension, taxInclusive, rounding, payable } =
+      this.monetaryTotals();
+    const currencyAttr = this.currencyAttr();
 
     return `<cac:LegalMonetaryTotal>
-  <cbc:LineExtensionAmount currencyID="${this.escapeXml(currency)}">${formatNumber(lineExtensionAmount)}</cbc:LineExtensionAmount>
-  <cbc:TaxExclusiveAmount currencyID="${this.escapeXml(currency)}">${formatNumber(taxExclusiveAmount)}</cbc:TaxExclusiveAmount>
-  <cbc:TaxInclusiveAmount currencyID="${this.escapeXml(currency)}">${formatNumber(taxInclusiveAmount)}</cbc:TaxInclusiveAmount>
-  <cbc:AllowanceTotalAmount currencyID="${this.escapeXml(currency)}">${formatNumber(allowanceTotalAmount)}</cbc:AllowanceTotalAmount>
-  <cbc:PayableAmount currencyID="${this.escapeXml(currency)}">${formatNumber(payableAmount)}</cbc:PayableAmount>
+  <cbc:LineExtensionAmount ${currencyAttr}>${this.amount(lineExtension)}</cbc:LineExtensionAmount>
+  <cbc:TaxExclusiveAmount ${currencyAttr}>${this.amount(lineExtension)}</cbc:TaxExclusiveAmount>
+  <cbc:TaxInclusiveAmount ${currencyAttr}>${this.amount(taxInclusive)}</cbc:TaxInclusiveAmount>
+  <cbc:AllowanceTotalAmount ${currencyAttr}>${this.amount(0)}</cbc:AllowanceTotalAmount>
+  ${rounding !== 0 ? `<cbc:PayableRoundingAmount ${currencyAttr}>${this.amount(rounding)}</cbc:PayableRoundingAmount>` : ""}
+  <cbc:PayableAmount ${currencyAttr}>${this.amount(payable)}</cbc:PayableAmount>
 </cac:LegalMonetaryTotal>`;
   }
 
@@ -384,30 +452,31 @@ export class UBLExporter {
    * Generate InvoiceLine sections for each line item
    */
   private generateInvoiceLines(): string {
-    if (!this.invoice.lineItems.length || !this.invoice.currency) return "";
-    const currency = this.invoice.currency;
+    if (!this.invoice.lineItems.length || !this.currency) return "";
+    const currencyAttr = this.currencyAttr();
 
     return this.invoice.lineItems
       .map((item, index) => {
         const lineId = item.id || (index + 1).toString();
+        const percent = item.taxPercent || 0;
 
         return `<cac:InvoiceLine>
   <cbc:ID>${this.escapeXml(lineId)}</cbc:ID>
-  <cbc:InvoicedQuantity unitCode="ZZ" unitCodeListID="UNECERec20">${formatNumber(item.quantity)}</cbc:InvoicedQuantity>
-  <cbc:LineExtensionAmount currencyID="${currency}">${formatNumber(item.totalPriceTaxExcl)}</cbc:LineExtensionAmount>
+  <cbc:InvoicedQuantity unitCode="ZZ" unitCodeListID="UNECERec20">${formatDecimal(item.quantity, 6)}</cbc:InvoicedQuantity>
+  <cbc:LineExtensionAmount ${currencyAttr}>${this.amount(this.lineNetAmount(item))}</cbc:LineExtensionAmount>
   <cac:Item>
     <cbc:Description>${this.escapeXml(item.description || "")}</cbc:Description>
     <cbc:Name>${this.escapeXml(item.description || "")}</cbc:Name>
     <cac:ClassifiedTaxCategory>
-      <cbc:ID schemeID="UNCL5305">S</cbc:ID>
-      <cbc:Percent>${item.taxPercent || 0}</cbc:Percent>
+      <cbc:ID schemeID="UNCL5305">${vatCategory(percent)}</cbc:ID>
+      <cbc:Percent>${formatDecimal(percent, 4)}</cbc:Percent>
       <cac:TaxScheme>
         <cbc:ID schemeID="UN/ECE 5153">VAT</cbc:ID>
       </cac:TaxScheme>
     </cac:ClassifiedTaxCategory>
   </cac:Item>
   <cac:Price>
-    <cbc:PriceAmount currencyID="${currency}">${formatNumber(item.unitPriceTaxExcl)}</cbc:PriceAmount>
+    <cbc:PriceAmount ${currencyAttr}>${formatDecimal(item.unitPriceTaxExcl, 6, 2)}</cbc:PriceAmount>
   </cac:Price>
 </cac:InvoiceLine>`;
       })
@@ -423,7 +492,9 @@ export class UBLExporter {
     try {
       // Convert PDF blob to base64
       const base64Data = await this.blobToBase64(this.pdfBlob);
-      const filename = `${this.invoice.invoiceNo || "invoice"}.pdf`;
+      const filename = this.escapeXml(
+        `${this.invoice.invoiceNo || "invoice"}.pdf`,
+      );
 
       return `<cac:AdditionalDocumentReference>
   <cbc:ID>${filename}</cbc:ID>
@@ -447,12 +518,14 @@ export class UBLExporter {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onloadend = () => {
-        const base64data = reader.result as string;
+        const base64data =
+          typeof reader.result === "string" ? reader.result : "";
         // Remove data URL prefix if present
         const base64Content = base64data.split(",")[1] || base64data;
         resolve(base64Content);
       };
-      reader.onerror = reject;
+      reader.onerror = () =>
+        reject(reader.error ?? new Error("Failed to read the PDF"));
       reader.readAsDataURL(blob);
     });
   }

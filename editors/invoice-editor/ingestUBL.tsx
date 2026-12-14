@@ -1,21 +1,59 @@
 import { type InvoiceAction, actions } from "document-models/invoice";
+import { deriveLinePrices } from "./invoiceFormat.js";
+import { generateId } from "document-model";
+
+/** Called with the errors of an action the document rejected. */
+type OnDispatchErrors = (errors: Error[]) => void;
+
+/**
+ * Applies one action. The editor's `dispatch` also takes an `onErrors`
+ * callback; a plain `(action) => void` works too.
+ */
+type UBLDispatch = (action: InvoiceAction, onErrors?: OnDispatchErrors) => void;
 
 interface LoadUBLFileProps {
   file: File;
-  dispatch: (action: InvoiceAction) => void;
+  dispatch: UBLDispatch;
+  /**
+   * Optional: passed to `dispatch` with every action, so the caller hears of
+   * each action the document rejects (in Connect, an `OperationRejectedError`).
+   */
+  onErrors?: OnDispatchErrors;
 }
 
 interface UBLConverterConfig {
-  dispatch: (action: InvoiceAction) => void;
+  dispatch: UBLDispatch;
+  /** Optional: passed to `dispatch` with every action (see `loadUBLFile`). */
+  onErrors?: OnDispatchErrors;
+}
+
+const XML_MIME_TYPES = /^(text|application)\/([\w.+-]+\+)?xml$/i;
+
+/**
+ * Whether `file` is XML: by its MIME type, or by its `.xml` name when the
+ * browser reports no specific type (some systems give `.xml` files none).
+ */
+export function isXmlFile(file: File): boolean {
+  if (XML_MIME_TYPES.test(file.type)) return true;
+  const untyped = file.type === "" || file.type === "application/octet-stream";
+  return untyped && /\.xml$/i.test(file.name);
 }
 
 export class UBLConverter {
-  private dispatch: (action: InvoiceAction) => void;
+  private dispatch: UBLDispatch;
+  private onErrors?: OnDispatchErrors;
+  /** The actions of the file being converted; dispatched once all are read. */
+  private pending: InvoiceAction[] = [];
 
   constructor(config: UBLConverterConfig) {
     this.dispatch = config.dispatch;
+    this.onErrors = config.onErrors;
   }
 
+  /**
+   * Reads the whole UBL invoice first and dispatches its actions only when it
+   * has been read without error, so a malformed file changes nothing.
+   */
   convertUBLToInvoice(ublXml: string) {
     const parser = new DOMParser();
     const xmlDoc = parser.parseFromString(ublXml, "text/xml");
@@ -32,9 +70,22 @@ export class UBLConverter {
       throw new Error("Invalid UBL document: No Invoice element found");
     }
 
+    this.pending = [];
     this.processGeneralData(invoice);
     this.processParties(invoice);
     this.processLineItems(invoice);
+
+    const ready = this.pending;
+    this.pending = [];
+    for (const action of ready) {
+      if (this.onErrors) this.dispatch(action, this.onErrors);
+      else this.dispatch(action);
+    }
+  }
+
+  /** Queues `action`; `convertUBLToInvoice` dispatches the queue at the end. */
+  private queue(action: InvoiceAction) {
+    this.pending.push(action);
   }
 
   getElementText(
@@ -45,7 +96,7 @@ export class UBLConverter {
     const elements = node.querySelectorAll(selector);
     for (const el of elements) {
       if (!schemeID || el.getAttribute("schemeID") === schemeID) {
-        return el.textContent?.trim() ?? null;
+        return el.textContent.trim();
       }
     }
     return null;
@@ -53,14 +104,17 @@ export class UBLConverter {
 
   private processGeneralData(invoice: Element) {
     // Process basic invoice data
-    this.dispatch(
+    this.queue(
       actions.editInvoice({
         invoiceNo: this.getElementText(invoice, "ID, cbc\\:ID"),
         dateIssued: this.getElementText(invoice, "IssueDate, cbc\\:IssueDate"),
-        dateDue: this.getElementText(
-          invoice,
-          "PaymentDueDate, cbc\\:PaymentDueDate",
-        ),
+        // PaymentMeans/PaymentDueDate, else the invoice's own DueDate (an
+        // export without bank details has only the latter).
+        dateDue:
+          this.getElementText(
+            invoice,
+            "PaymentDueDate, cbc\\:PaymentDueDate",
+          ) ?? this.getElementText(invoice, "DueDate, cbc\\:DueDate"),
         currency:
           this.getElementText(invoice, "CurrencyCode, cbc\\:CurrencyCode") ||
           this.getElementText(
@@ -77,7 +131,7 @@ export class UBLConverter {
       "AccountingSupplierParty Party, cac\\:AccountingSupplierParty cac\\:Party",
     );
     if (supplier) {
-      this.dispatch(
+      this.queue(
         actions.editIssuer({
           id:
             this.getElementText(
@@ -139,7 +193,7 @@ export class UBLConverter {
             "walletAddress",
           );
           if (walletAddress) {
-            this.dispatch(
+            this.queue(
               actions.editIssuerWallet({
                 address: walletAddress,
                 chainName: this.getElementText(
@@ -155,7 +209,7 @@ export class UBLConverter {
               }),
             );
           } else {
-            this.dispatch(
+            this.queue(
               actions.editIssuerBank({
                 accountNum:
                   this.getElementText(
@@ -225,7 +279,7 @@ export class UBLConverter {
       "AccountingCustomerParty Party, cac\\:AccountingCustomerParty cac\\:Party",
     );
     if (customer) {
-      this.dispatch(
+      this.queue(
         actions.editPayer({
           id:
             this.getElementText(
@@ -276,7 +330,7 @@ export class UBLConverter {
         "FinancialAccount, cac\\:FinancialAccount",
       );
       if (financialAccount) {
-        this.dispatch(
+        this.queue(
           actions.editPayerBank({
             name: this.getElementText(
               financialAccount,
@@ -317,11 +371,13 @@ export class UBLConverter {
           this.getElementText(line, "cbc\\:PriceAmount, PriceAmount") ?? "0",
         ) || 0;
 
-      const unitPriceIncl = unitPriceExcl * (1 + taxPercent / 100);
+      const prices = deriveLinePrices(quantity, unitPriceExcl, taxPercent);
 
-      this.dispatch(
+      this.queue(
         actions.addLineItem({
-          id: this.getElementText(line, "cbc\\:ID, ID") ?? "",
+          // A fresh id: the UBL line ids repeat when the same file (or two
+          // exports of one invoice) is imported again.
+          id: generateId(),
 
           description:
             this.getElementText(line, "cbc\\:Description, Description") ||
@@ -345,10 +401,9 @@ export class UBLConverter {
             ) ||
             "USD",
 
+          // All four: a version 1 invoice checks them, version 2 derives them.
           unitPriceTaxExcl: unitPriceExcl,
-          unitPriceTaxIncl: unitPriceIncl,
-          totalPriceTaxExcl: quantity * unitPriceExcl,
-          totalPriceTaxIncl: quantity * unitPriceIncl,
+          ...prices,
         }),
       );
     });
@@ -358,9 +413,10 @@ export class UBLConverter {
 export async function loadUBLFile({
   file,
   dispatch,
+  onErrors,
 }: LoadUBLFileProps): Promise<void> {
   try {
-    if (!/text\/xml|application\/xml/.exec(file.type)) {
+    if (!isXmlFile(file)) {
       throw new Error("Please select a valid XML file");
     }
 
@@ -368,6 +424,7 @@ export async function loadUBLFile({
 
     const converter = new UBLConverter({
       dispatch,
+      onErrors,
     });
 
     return converter.convertUBLToInvoice(fileContent);

@@ -46,25 +46,24 @@ export type ValidationContext = {
 };
 
 // Validation rules registry
-const validationRules: ValidationRule[] = [];
-
-// Register rules
-validationRules.push(invoiceNumberRule);
-validationRules.push(ethereumAddressRule);
-validationRules.push(currencyRule);
-validationRules.push(mainCountryRule);
-validationRules.push(bankCountryRule);
-validationRules.push(accountIbanRule);
-validationRules.push(bicNumberRule);
-validationRules.push(bankNameRule);
-validationRules.push(issuerStreetAddressRule);
-validationRules.push(issuerCityRule);
-validationRules.push(issuerPostalCodeRule);
-validationRules.push(payerEmailRule);
-validationRules.push(lineItemRule);
-validationRules.push(routingNumberRule);
-validationRules.push(accountNumberRule);
-validationRules.push(walletChainRule);
+const validationRules: readonly ValidationRule[] = [
+  invoiceNumberRule,
+  ethereumAddressRule,
+  currencyRule,
+  mainCountryRule,
+  bankCountryRule,
+  accountIbanRule,
+  bicNumberRule,
+  bankNameRule,
+  issuerStreetAddressRule,
+  issuerCityRule,
+  issuerPostalCodeRule,
+  payerEmailRule,
+  lineItemRule,
+  routingNumberRule,
+  accountNumberRule,
+  walletChainRule,
+];
 
 // Helper to check if a rule applies to the current context
 function ruleAppliesToContext(
@@ -107,36 +106,4 @@ export function validateField(
   }
 
   return lastResult;
-}
-
-// Validate all fields for a status transition
-export function validateStatusTransition(
-  fields: Record<string, any>,
-  context: ValidationContext,
-): Record<string, ValidationResult> {
-  const results: Record<string, ValidationResult> = {};
-
-  validationRules.forEach((rule) => {
-    if (ruleAppliesToContext(rule, context)) {
-      const result = rule.validate(fields[rule.field]);
-      if (!result.isValid) {
-        results[rule.field] = result;
-      }
-    }
-  });
-
-  return results;
-}
-
-// Add a new validation rule
-export function addValidationRule(rule: ValidationRule): void {
-  validationRules.push(rule);
-}
-
-// Remove a validation rule
-export function removeValidationRule(field: string): void {
-  const index = validationRules.findIndex((rule) => rule.field === field);
-  if (index !== -1) {
-    validationRules.splice(index, 1);
-  }
 }

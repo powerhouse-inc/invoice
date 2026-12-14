@@ -1,10 +1,11 @@
-import { type ChangeEvent, useEffect, useRef } from "react";
+import { type ChangeEvent, useRef } from "react";
 import { Paperclip, Eye } from "lucide-react";
 import { usePHToast } from "@powerhousedao/reactor-browser";
 import { actions, useSelectedInvoiceDocument } from "document-models/invoice";
 import { useFileUpload, type AttachmentRef } from "../hooks/useFileUpload.js";
 import { useAttachmentViewer } from "../hooks/useAttachmentViewer.js";
-import { validateReceiptUpload } from "../utils/pdfUpload.js";
+import { useInvoiceDispatch } from "../hooks/useInvoiceDispatch.js";
+import { RECEIPT_ACCEPT, validateReceiptUpload } from "../utils/pdfUpload.js";
 import { canEditInvoice } from "../utils/invoicePermissions.js";
 import { formatNumber } from "../utils/utils.js";
 import { AttachmentViewerModal } from "./attachmentViewerModal.js";
@@ -12,8 +13,8 @@ import { AttachmentViewerModal } from "./attachmentViewerModal.js";
 /**
  * Per-line-item expense receipt control.
  *
- * - No receipt yet → a paperclip icon that uploads a PDF/JPEG/PNG/GIF and stores
- *   it on the line item via `addLineItemReceipt`.
+ * - No receipt yet → a paperclip icon that uploads a PDF/JPEG/PNG/GIF/AVIF and
+ *   stores it on the line item via `addLineItemReceipt`.
  * - Receipt attached → an eye icon that opens a read-only preview (image or PDF).
  *
  * Both attaching and removing additionally require an invoice status that still
@@ -31,7 +32,7 @@ import { AttachmentViewerModal } from "./attachmentViewerModal.js";
  *
  * Self-contained: reads its own receipts from the selected invoice by
  * `lineItemId`. Hash-first upload (dispatch the ref, stream bytes in the
- * background, roll back on failure).
+ * background, roll back on failure). A rejected action shows an error toast.
  */
 export function LineItemReceiptButton({
   lineItemId,
@@ -40,7 +41,8 @@ export function LineItemReceiptButton({
   lineItemId: string;
   allowAttach?: boolean;
 }) {
-  const [document, dispatch] = useSelectedInvoiceDocument();
+  const [document, rawDispatch] = useSelectedInvoiceDocument();
+  const dispatch = useInvoiceDispatch(rawDispatch);
   const lineItem = document.state.global.lineItems.find(
     (li) => li.id === lineItemId,
   );
@@ -61,26 +63,22 @@ export function LineItemReceiptButton({
 
   const toast = usePHToast();
   const { uploadFile, isUploading } = useFileUpload();
-  const viewer = useAttachmentViewer();
+  const viewer = useAttachmentViewer({
+    documentId: document.header.id,
+    errorMessage: "Couldn't load the receipt.",
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (viewer.error) {
-      toast?.("Couldn't load the receipt.", { type: "error" });
-    }
-  }, [viewer.error, toast]);
 
   function handleFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
+    event.target.value = ""; // allow re-selecting the same file later
     if (!file) return;
 
     const validationError = validateReceiptUpload(file);
     if (validationError) {
       toast?.(validationError, { type: "error" });
-      event.target.value = "";
       return;
     }
-    event.target.value = ""; // allow re-selecting the same file later
 
     let uploadedRef: AttachmentRef | null = null;
     void uploadFile(file, (ref) => {
@@ -112,8 +110,13 @@ export function LineItemReceiptButton({
     <>
       {receipt ? (
         <button
-          onClick={() => void viewer.view(receipt)}
-          disabled={viewer.isLoading}
+          type="button"
+          // Not `disabled` while loading: that would drop the focus the
+          // viewer returns to when it closes.
+          onClick={() => {
+            if (!viewer.isLoading) void viewer.view(receipt);
+          }}
+          aria-busy={viewer.isLoading}
           className={buttonClass}
           title="View receipt"
           aria-label="View receipt"
@@ -122,6 +125,7 @@ export function LineItemReceiptButton({
         </button>
       ) : allowAttach && canEdit ? (
         <button
+          type="button"
           onClick={() => fileInputRef.current?.click()}
           disabled={isUploading}
           className={buttonClass}
@@ -136,8 +140,10 @@ export function LineItemReceiptButton({
         <input
           ref={fileInputRef}
           type="file"
-          accept="application/pdf,image/jpeg,image/png,image/gif,image/avif"
+          accept={RECEIPT_ACCEPT}
           className="hidden"
+          tabIndex={-1}
+          aria-hidden
           onChange={handleFile}
         />
       )}
@@ -148,9 +154,7 @@ export function LineItemReceiptButton({
         mimeType={viewer.mimeType}
         fileName={receiptTitle}
         subtitle={receiptSubtitle}
-        onRemove={
-          receipt && !allowAttach && canEdit ? handleRemove : undefined
-        }
+        onRemove={receipt && !allowAttach && canEdit ? handleRemove : undefined}
         onClose={viewer.close}
       />
     </>

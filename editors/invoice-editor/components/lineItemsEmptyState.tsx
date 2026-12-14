@@ -1,7 +1,8 @@
 import { FileText } from "lucide-react";
 
 type LineItemsEmptyStateProps = {
-  onAddItem: () => void;
+  /** Omit when line items can't be added (a locked invoice): no button shows. */
+  onAddItem?: () => void;
 };
 
 export function LineItemsEmptyState({ onAddItem }: LineItemsEmptyStateProps) {
@@ -13,15 +14,24 @@ export function LineItemsEmptyState({ onAddItem }: LineItemsEmptyStateProps) {
       <h3 className="text-base font-semibold text-foreground mb-1">
         No line items yet
       </h3>
-      <p className="text-sm text-muted-foreground mb-4 text-center max-w-xs">
-        Add your first line item to start building your invoice
-      </p>
-      <button
-        onClick={onAddItem}
-        className="inline-flex items-center px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors font-medium text-sm"
-      >
-        Add Your First Line Item
-      </button>
+      {onAddItem ? (
+        <>
+          <p className="text-sm text-muted-foreground mb-4 text-center max-w-xs">
+            Add your first line item to start building your invoice
+          </p>
+          <button
+            type="button"
+            onClick={onAddItem}
+            className="inline-flex items-center px-4 py-2 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors font-medium text-sm"
+          >
+            Add Your First Line Item
+          </button>
+        </>
+      ) : (
+        <p className="text-sm text-muted-foreground text-center max-w-xs">
+          Line items can only be added while the invoice is a draft or rejected.
+        </p>
+      )}
     </div>
   );
 }

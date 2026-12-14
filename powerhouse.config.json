@@ -11,11 +11,10 @@
     "port": 4001
   },
   "packages": [],
-  "packageRegistryUrl": "https://registry.dev.vetra.io",
+  "packageRegistryUrl": "https://registry.vetra.io",
   "connect": {
     "branding": {
-      "appName": "Powerhouse Connect",
-      "homeBackground": null
+      "appName": "Powerhouse Connect"
     },
     "app": {
       "logLevel": "info",

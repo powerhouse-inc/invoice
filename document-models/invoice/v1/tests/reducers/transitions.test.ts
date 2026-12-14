@@ -20,7 +20,7 @@ import { describe, expect, it } from "vitest";
 
 /**
  * Convenience helpers to walk the invoice status state machine (see
- * `permittedTransitions` in `src/reducers/transitions.ts`):
+ * `permittedTransitions` in `modules/transitions.ts`):
  *
  *   DRAFT <-> CANCELLED
  *   DRAFT -> ISSUED <-> REJECTED
@@ -162,10 +162,7 @@ describe("TransitionsOperations", () => {
       );
       expect(document.state.global.status).toBe("PAYMENTSCHEDULED");
 
-      document = reducer(
-        document,
-        closePayment({ closureReason: "OVERPAID" }),
-      );
+      document = reducer(document, closePayment({ closureReason: "OVERPAID" }));
       expect(document.state.global.status).toBe("PAYMENTCLOSED");
       expect(document.state.global.closureReason).toBe("OVERPAID");
 
@@ -270,9 +267,7 @@ describe("TransitionsOperations", () => {
         issue({ invoiceNo: "INV-1", dateIssued: "2024-01-01" }),
       );
 
-      expect(document.state.global.dateIssued).toBe(
-        "2024-01-01T00:00:00.000Z",
-      );
+      expect(document.state.global.dateIssued).toBe("2024-01-01T00:00:00.000Z");
     });
 
     it("keeps an already-formatted datetime dateIssued as-is", () => {
@@ -314,10 +309,7 @@ describe("TransitionsOperations", () => {
     it("requires an issuer wallet chain when the wallet address is set but no chain is set", () => {
       let document = utils.createDocument();
       document = reducer(document, editInvoice({ currency: "USDC" }));
-      document = reducer(
-        document,
-        editIssuerWallet({ address: "0xabc" }),
-      );
+      document = reducer(document, editIssuerWallet({ address: "0xabc" }));
 
       const updated = reducer(
         document,
@@ -430,9 +422,7 @@ describe("TransitionsOperations", () => {
     it("errors when payAfter is missing", () => {
       const document = reducer(issuedDocument(), accept({}));
 
-      expect(document.operations.global[1].error).toBe(
-        "Pay after is required",
-      );
+      expect(document.operations.global[1].error).toBe("Pay after is required");
       expect(document.state.global.status).toBe("ISSUED");
     });
 

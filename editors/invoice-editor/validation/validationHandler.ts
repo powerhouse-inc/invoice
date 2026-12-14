@@ -4,281 +4,163 @@ import {
   validateField,
 } from "./validationManager.js";
 import { isValidIBAN } from "./validationRules.js";
+import type { InvoiceState, Status } from "document-models/invoice";
 
-type ToastFn = (
-  message: string,
-  options?: { type?: "error" | "warning" | "success" | "info" | "default" },
-) => void;
+/** The result of each validated field; `null` where no rule applies. */
+export type InvoiceValidations = {
+  invoice: ValidationResult | null;
+  wallet: ValidationResult | null;
+  currency: ValidationResult | null;
+  iban: ValidationResult | null;
+  bic: ValidationResult | null;
+  bankName: ValidationResult | null;
+  streetAddress: ValidationResult | null;
+  city: ValidationResult | null;
+  postalCode: ValidationResult | null;
+  payerEmail: ValidationResult | null;
+  lineItem: ValidationResult | null;
+  mainCountry: ValidationResult | null;
+  bankCountry: ValidationResult | null;
+  routingNumber: ValidationResult | null;
+  accountNumber: ValidationResult | null;
+  chain: ValidationResult | null;
+};
 
-const validateStatusBeforeContinue = (
-  newStatus: string,
-  state: any,
-  setInvoiceValidation: (validation: ValidationResult) => void,
-  setWalletValidation: (validation: ValidationResult) => void,
-  setCurrencyValidation: (validation: ValidationResult) => void,
-  setMainCountryValidation: (validation: ValidationResult) => void,
-  setBankCountryValidation: (validation: ValidationResult) => void,
-  setIbanValidation: (validation: ValidationResult) => void,
-  setBicValidation: (validation: ValidationResult) => void,
-  setAccountNumberValidation: (validation: ValidationResult) => void,
-  setBankNameValidation: (validation: ValidationResult) => void,
-  setStreetAddressValidation: (validation: ValidationResult) => void,
-  setCityValidation: (validation: ValidationResult) => void,
-  setPostalCodeValidation: (validation: ValidationResult) => void,
-  setPayerEmailValidation: (validation: ValidationResult) => void,
-  setLineItemValidation: (validation: ValidationResult) => void,
-  setRoutingNumberValidation: (validation: ValidationResult) => void,
+export const NO_VALIDATIONS: InvoiceValidations = {
+  invoice: null,
+  wallet: null,
+  currency: null,
+  iban: null,
+  bic: null,
+  bankName: null,
+  streetAddress: null,
+  city: null,
+  postalCode: null,
+  payerEmail: null,
+  lineItem: null,
+  mainCountry: null,
+  bankCountry: null,
+  routingNumber: null,
+  accountNumber: null,
+  chain: null,
+};
+
+export interface StatusValidation {
+  /** Each field's result, for the warnings next to the inputs. */
+  readonly fields: InvoiceValidations;
+  /** Every failed check, including those with no input of their own. */
+  readonly failures: readonly ValidationResult[];
+}
+
+const IBAN_CURRENCIES = ["EUR", "GBP", "DKK"];
+
+/**
+ * Checks `state` before a move to `newStatus`. Only issuing (from DRAFT or
+ * REJECTED) and scheduling a payment are checked; any other status passes.
+ * Pure, so the editor can recompute it from the latest state and the
+ * warnings clear as soon as a field is fixed.
+ */
+export function validateInvoiceForStatus(
+  newStatus: Status,
+  state: InvoiceState,
   isFiatCurrency: (currency: string) => boolean,
-  setChainValidation?: (validation: ValidationResult | null) => void,
-  toast?: ToastFn,
-) => {
-  if (newStatus === "PAYMENTSCHEDULED" || newStatus === "ISSUED") {
-    const context: ValidationContext = {
-      currency: state.currency,
-      currentStatus: state.status,
-      targetStatus: newStatus === "PAYMENTSCHEDULED" ? "ISSUED" : "ISSUED",
-    };
+): StatusValidation {
+  if (newStatus !== "PAYMENTSCHEDULED" && newStatus !== "ISSUED") {
+    return { fields: NO_VALIDATIONS, failures: [] };
+  }
+  const context: ValidationContext = {
+    currency: state.currency,
+    currentStatus: state.status,
+    targetStatus: "ISSUED",
+  };
+  const bank = state.issuer.paymentRouting?.bank;
+  const wallet = state.issuer.paymentRouting?.wallet;
+  const fiat = isFiatCurrency(state.currency);
+  const usesIban = IBAN_CURRENCIES.includes(state.currency);
+  // A USD payment to an IBAN account needs no routing number.
+  const usdIbanPayment =
+    isValidIBAN(bank?.accountNum ?? "") && state.currency === "USD";
+  const accountNum = validateField("accountNum", bank?.accountNum, context);
 
-    // Collect all validation errors
-    const validationErrors: ValidationResult[] = [];
-
-    // Validate invoice number
-    const invoiceValidation = validateField(
-      "invoiceNo",
-      state.invoiceNo,
-      context,
-    );
-    setInvoiceValidation(invoiceValidation as any);
-    if (invoiceValidation && !invoiceValidation.isValid) {
-      validationErrors.push(invoiceValidation);
-    }
-
-    // Validate wallet address if currency is crypto
-    if (!isFiatCurrency(state.currency)) {
-      const walletValidation = validateField(
-        "address",
-        state.issuer.paymentRouting?.wallet?.address ?? "",
-        context,
-      );
-      setWalletValidation(walletValidation as any);
-      if (walletValidation && !walletValidation.isValid) {
-        validationErrors.push(walletValidation);
-      }
-    }
-
-    // Validate currency
-    const currencyValidation = validateField(
-      "currency",
-      state.currency,
-      context,
-    );
-    setCurrencyValidation(currencyValidation as any);
-    if (currencyValidation && !currencyValidation.isValid) {
-      validationErrors.push(currencyValidation);
-    }
-
-    // Validate wallet address and chain (required for all currencies)
-    const walletAddressValidation = validateField(
-      "walletAddress",
-      state.issuer.paymentRouting?.wallet?.address ?? "",
-      context,
-    );
-    setWalletValidation(walletAddressValidation as any);
-    if (walletAddressValidation && !walletAddressValidation.isValid) {
-      validationErrors.push(walletAddressValidation);
-    }
-
-    const walletChainValidation = validateField(
+  const fields: InvoiceValidations = {
+    invoice: validateField("invoiceNo", state.invoiceNo, context),
+    wallet: fiat
+      ? null
+      : validateField("address", wallet?.address ?? "", context),
+    chain: validateField(
       "walletChain",
-      state.issuer.paymentRouting?.wallet?.chainName ||
-        state.issuer.paymentRouting?.wallet?.chainId ||
-        "",
+      wallet?.chainName || wallet?.chainId || "",
       context,
-    );
-    setChainValidation?.(walletChainValidation);
-    if (walletChainValidation && !walletChainValidation.isValid) {
-      validationErrors.push(walletChainValidation);
-    }
-
-    // Validate main country
-    const mainCountry = state.issuer.country ?? "";
-    const mainCountryValidation = validateField(
+    ),
+    currency: validateField("currency", state.currency, context),
+    mainCountry: validateField(
       "mainCountry",
-      mainCountry,
+      state.issuer.country ?? "",
       context,
-    );
-    setMainCountryValidation(mainCountryValidation as any);
-    if (mainCountryValidation && !mainCountryValidation.isValid) {
-      validationErrors.push(mainCountryValidation);
-    }
-
-    // Validate bank country
-    const bankCountry =
-      state.issuer.paymentRouting?.bank?.address?.country ?? "";
-    const bankCountryValidation = validateField(
+    ),
+    bankCountry: validateField(
       "bankCountry",
-      bankCountry,
+      bank?.address.country ?? "",
       context,
-    );
-    setBankCountryValidation(bankCountryValidation as any);
-    if (bankCountryValidation && !bankCountryValidation.isValid) {
-      validationErrors.push(bankCountryValidation);
-    }
-
-    // Validate account number or IBAN depending on currency to avoid duplicate validation of the same field
-    const IBAN_CURRENCIES = ["EUR", "GBP", "DKK"];
-    if (IBAN_CURRENCIES.includes(state.currency)) {
-      // Only IBAN applies
-      const ibanValidation = validateField(
-        "accountNum",
-        state.issuer.paymentRouting?.bank?.accountNum,
-        context,
-      );
-      setIbanValidation(ibanValidation as any);
-      setAccountNumberValidation(null as any);
-      if (ibanValidation && !ibanValidation.isValid) {
-        validationErrors.push(ibanValidation);
-      }
-    } else {
-      // Generic account number applies
-      const accountNumberValidation = validateField(
-        "accountNum",
-        state.issuer.paymentRouting?.bank?.accountNum,
-        context,
-      );
-      setAccountNumberValidation(accountNumberValidation as any);
-      setIbanValidation(null as any);
-      if (accountNumberValidation && !accountNumberValidation.isValid) {
-        validationErrors.push(accountNumberValidation);
-      }
-    }
-
-    // Validate BIC/SWIFT number
-    const bicValidation = validateField(
-      "bicNumber",
-      state.issuer.paymentRouting?.bank?.BIC ||
-        state.issuer.paymentRouting?.bank?.SWIFT,
-      context,
-    );
-    setBicValidation(bicValidation as any);
-    if (bicValidation && !bicValidation.isValid) {
-      validationErrors.push(bicValidation);
-    }
-
-    // Validate routing number
-    const routingNumberValidation = validateField(
-      "routingNumber",
-      state.issuer.paymentRouting?.bank?.ABA,
-      context,
-    );
-    const usdIbanPayment =
-      isValidIBAN(state.issuer.paymentRouting?.bank?.accountNum ?? "") &&
-      state.currency === "USD";
-    setRoutingNumberValidation(
-      usdIbanPayment ? null : (routingNumberValidation as any),
-    );
-    if (
-      usdIbanPayment
-        ? null
-        : routingNumberValidation && !routingNumberValidation.isValid
-    ) {
-      validationErrors.push(
-        usdIbanPayment
-          ? { isValid: true, message: "", severity: "none" }
-          : (routingNumberValidation as any),
-      );
-    }
-
-    // Validate bank name
-    const bankNameValidation = validateField(
-      "bankName",
-      state.issuer.paymentRouting?.bank?.name,
-      context,
-    );
-    setBankNameValidation(bankNameValidation as any);
-    if (bankNameValidation && !bankNameValidation.isValid) {
-      validationErrors.push(bankNameValidation);
-    }
-
-    // Validate street address
-    const streetAddressValidation = validateField(
+    ),
+    // IBAN or plain account number, depending on the currency, so the same
+    // field is never reported twice.
+    iban: usesIban ? accountNum : null,
+    accountNumber: usesIban ? null : accountNum,
+    bic: validateField("bicNumber", bank?.BIC || bank?.SWIFT, context),
+    routingNumber: usdIbanPayment
+      ? null
+      : validateField("routingNumber", bank?.ABA, context),
+    bankName: validateField("bankName", bank?.name, context),
+    streetAddress: validateField(
       "streetAddress",
       state.issuer.address?.streetAddress,
       context,
-    );
-    setStreetAddressValidation(streetAddressValidation as any);
-    if (streetAddressValidation && !streetAddressValidation.isValid) {
-      validationErrors.push(streetAddressValidation);
-    }
-
-    // Validate city
-    const cityValidation = validateField(
-      "city",
-      state.issuer.address?.city,
-      context,
-    );
-    setCityValidation(cityValidation as any);
-    if (cityValidation && !cityValidation.isValid) {
-      validationErrors.push(cityValidation);
-    }
-
-    // Validate postal code
-    const postalCodeValidation = validateField(
+    ),
+    city: validateField("city", state.issuer.address?.city, context),
+    postalCode: validateField(
       "postalCode",
       state.issuer.address?.postalCode,
       context,
-    );
-    setPostalCodeValidation(postalCodeValidation as any);
-    if (postalCodeValidation && !postalCodeValidation.isValid) {
-      validationErrors.push(postalCodeValidation);
-    }
+    ),
+    payerEmail: validateField("email", state.payer.contactInfo?.email, context),
+    lineItem: validateField("lineItem", state.lineItems, context),
+  };
 
-    // Validate payer email
-    const payerEmailValidation = validateField(
-      "email",
-      state.payer.contactInfo?.email,
-      context,
-    );
-    setPayerEmailValidation(payerEmailValidation as any);
-    if (payerEmailValidation && !payerEmailValidation.isValid) {
-      validationErrors.push(payerEmailValidation);
-    }
+  const failures = Object.values(fields).filter(
+    (result): result is ValidationResult => !!result && !result.isValid,
+  );
 
-    // Validate line items
-    const lineItemValidation = validateField(
-      "lineItem",
-      state.lineItems,
-      context,
-    );
-    setLineItemValidation(lineItemValidation as any);
-    if (lineItemValidation && !lineItemValidation.isValid) {
-      validationErrors.push(lineItemValidation);
-    }
-
-    if (
-      newStatus === "PAYMENTSCHEDULED" &&
-      !isFiatCurrency(state.currency) &&
-      state.issuer.paymentRouting?.wallet?.chainName === ""
-    ) {
-      validationErrors.push({
-        message: "Select currency and chain before accepting invoice",
-        severity: "warning",
-        isValid: false,
-      });
-    }
-
-    // If there are any validation errors, show them and return
-    if (validationErrors.length > 0) {
-      validationErrors.forEach((error) => {
-        toast?.(error.message, {
-          type: error.severity === "error" ? "error" : "warning",
-        });
-      });
-      return true;
-    } else {
-      return false;
-    }
+  if (newStatus === "PAYMENTSCHEDULED" && !fiat && wallet?.chainName === "") {
+    failures.push({
+      message: "Select currency and chain before accepting invoice",
+      severity: "warning",
+      isValid: false,
+    });
   }
-};
 
-export default validateStatusBeforeContinue;
+  return { fields, failures };
+}
+
+/**
+ * One toast for a failed check: the failure's own message when there is one,
+ * otherwise a count. Line items have no input to mark, so their message is
+ * always spelled out.
+ */
+export function summarizeFailures(
+  failures: readonly ValidationResult[],
+  lineItem: ValidationResult | null,
+): { message: string; type: "error" | "warning" } {
+  const type = failures.some((f) => f.severity === "error")
+    ? "error"
+    : "warning";
+  if (failures.length === 1) return { message: failures[0].message, type };
+  const count = `${failures.length} fields need attention`;
+  return {
+    message:
+      lineItem && !lineItem.isValid
+        ? `${count}. ${lineItem.message}`
+        : `${count}.`,
+    type,
+  };
+}

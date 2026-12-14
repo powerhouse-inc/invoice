@@ -1,13 +1,10 @@
 {
   "name": "@powerhousedao/invoice",
-  "version": "1.0.4",
+  "version": "2.0.0",
   "license": "AGPL-3.0-only",
   "files": [
     "/dist"
   ],
-  "publishConfig": {
-    "access": "public"
-  },
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -42,7 +39,6 @@
     },
     "./subgraphs": {
       "types": "./dist/types/subgraphs/index.d.ts",
-      "browser": "./dist/browser/subgraphs/index.js",
       "node": "./dist/node/subgraphs/index.mjs"
     },
     "./processors": {
@@ -51,70 +47,44 @@
       "node": "./dist/node/processors/index.mjs"
     },
     "./manifest": "./dist/powerhouse.manifest.json",
-    "./style.css": "./dist/style.css"
+    "./style.css": "./dist/style.css",
+    "./scalars": {
+      "types": "./dist/types/scalars/index.d.ts",
+      "browser": "./dist/browser/scalars/index.js",
+      "node": "./dist/node/scalars/index.mjs"
+    },
+    "./connect-routes": {
+      "browser": "./dist/browser/connect-routes.js"
+    },
+    "./pieces": {
+      "types": "./dist/types/pieces/index.d.ts",
+      "node": "./dist/node/pieces/index.mjs"
+    },
+    "./pieces/*": {
+      "types": "./dist/types/pieces/*/index.d.ts",
+      "node": "./dist/node/pieces/*/index.mjs"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "lint": "oxlint --type-aware --type-check",
-    "lint:fix": "oxlint --type-aware --type-check --fix",
+    "lint": "ph-cli generate connect-routes && oxlint --type-aware --type-check",
+    "lint:fix": "ph-cli generate connect-routes && oxlint --type-aware --type-check --fix",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "tsc": "tsc",
+    "tsc": "ph-cli generate connect-routes && tsc && tsc -p hosts",
     "tsc:watch": "tsc --watch",
     "check-circular-imports": "npx dpdm -T ./index.ts",
     "generate": "ph-cli generate",
-    "connect": "ph-cli connect",
+    "connect": "ph-cli run connect",
     "build": "ph-cli build",
-    "reactor": "ph-cli reactor",
-    "service": "ph-cli service",
-    "vetra": "ph-cli vetra",
-    "service-startup": "bash ./node_modules/@powerhousedao/ph-cli/dist/scripts/service-startup.sh",
-    "service-unstartup": "bash ./node_modules/@powerhousedao/ph-cli/dist/scripts/service-unstartup.sh"
-  },
-  "devDependencies": {
-    "@electric-sql/pglite": "0.3.15",
-    "@electric-sql/pglite-tools": "0.2.20",
-    "@powerhousedao/connect": "6.2.1",
-    "@powerhousedao/design-system": "6.2.1",
-    "@powerhousedao/document-engineering": "^1.40.5",
-    "@powerhousedao/ph-cli": "6.2.1",
-    "@powerhousedao/reactor": "6.2.1",
-    "@powerhousedao/reactor-attachments": "6.2.1",
-    "@powerhousedao/reactor-browser": "6.2.1",
-    "@powerhousedao/shared": "6.2.1",
-    "@tailwindcss/cli": "^4.1.18",
-    "@tailwindcss/vite": "^4.1.18",
-    "@types/node": "^24.9.2",
-    "@types/react": "^19.2.3",
-    "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "^6.0.1",
-    "@vitest/coverage-v8": "4.1.1",
-    "document-model": "6.2.1",
-    "graphql": "16.12.0",
-    "graphql-tag": "2.12.6",
-    "oxfmt": "0.55.0",
-    "oxlint": "1.70.0",
-    "oxlint-tsgolint": "0.23.0",
-    "react": "19.2.6",
-    "react-dom": "19.2.6",
-    "tailwindcss": "^4.1.16",
-    "typescript": "^5.9.3",
-    "vite": "^8.0.10",
-    "vite-tsconfig-paths": "6.1.1",
-    "vitest": "4.1.1",
-    "zod": "4.3.6"
-  },
-  "peerDependencies": {
-    "@powerhousedao/reactor-attachments": "6.2.1",
-    "@powerhousedao/reactor-browser": "6.2.1",
-    "document-model": "6.2.1",
-    "graphql": "^16",
-    "graphql-tag": "^2",
-    "react": "^19",
-    "react-dom": "^19",
-    "zod": "^4"
+    "reactor": "ph-cli run switchboard",
+    "vetra": "ph-cli run vetra",
+    "mcp": "ph-cli mcp"
   },
   "dependencies": {
     "@react-pdf/renderer": "^4.5.1",
@@ -127,5 +97,77 @@
     "tailwind-merge": "^3.6.0",
     "unpdf": "^1.6.2",
     "world-countries": "^5.1.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.15",
+    "@electric-sql/pglite-tools": "0.2.20",
+    "@powerhousedao/clint": "6.3.0-dev.20",
+    "@powerhousedao/connect": "6.3.0-dev.20",
+    "@powerhousedao/connect-core": "6.3.0-dev.20",
+    "@powerhousedao/design-system": "6.3.0-dev.20",
+    "@powerhousedao/desktop": "6.3.0-dev.20",
+    "@powerhousedao/document-engineering": "1.40.5",
+    "@powerhousedao/host-core": "6.3.0-dev.20",
+    "@powerhousedao/ph-cli": "6.3.0-dev.20",
+    "@powerhousedao/reactor": "6.3.0-dev.20",
+    "@powerhousedao/reactor-api": "6.3.0-dev.20",
+    "@powerhousedao/reactor-attachments": "6.3.0-dev.20",
+    "@powerhousedao/reactor-browser": "6.3.0-dev.20",
+    "@powerhousedao/shared": "6.3.0-dev.20",
+    "@powerhousedao/switchboard": "6.3.0-dev.20",
+    "@powerhousedao/vetra-studio": "6.3.0-dev.20",
+    "@tailwindcss/cli": "^4.1.18",
+    "@tailwindcss/vite": "^4.1.18",
+    "@tanstack/react-router": "1.170.41",
+    "@types/node": "^24.9.2",
+    "@types/react": "^19.2.3",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.1",
+    "@vitest/coverage-v8": "5.0.3",
+    "date-fns": "4.3.0",
+    "document-model": "6.3.0-dev.20",
+    "graphql": "16.12.0",
+    "graphql-tag": "2.12.6",
+    "oxfmt": "0.68.0",
+    "oxlint": "1.83.0",
+    "oxlint-tsgolint": "7.0.2001",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "rolldown": "1.0.2",
+    "tailwindcss": "^4.1.16",
+    "typescript": "~7.0.2",
+    "vite": "8.0.14",
+    "vite-tsconfig-paths": "6.1.1",
+    "vitest": "5.0.3",
+    "zod": "4.6.7"
+  },
+  "peerDependencies": {
+    "@powerhousedao/connect-core": "6.3.0-dev.20",
+    "@powerhousedao/reactor-api": "6.3.0-dev.20",
+    "@powerhousedao/reactor-attachments": "6.3.0-dev.20",
+    "@powerhousedao/reactor-browser": "6.3.0-dev.20",
+    "@tanstack/react-router": "^1.170.41",
+    "document-model": "6.3.0-dev.20",
+    "graphql": "^16",
+    "graphql-tag": "^2",
+    "react": "^19",
+    "react-dom": "^19",
+    "zod": "^4"
+  },
+  "resolutions": {
+    "@solana-program/system": "0.10.0",
+    "@solana-program/token": "0.9.0",
+    "@solana/kit": "5.5.1",
+    "date-fns": "4.3.0",
+    "rolldown": "1.0.2",
+    "vite": "8.0.14"
+  },
+  "overrides": {
+    "@solana-program/system": "0.10.0",
+    "@solana-program/token": "0.9.0",
+    "@solana/kit": "5.5.1",
+    "date-fns": "$date-fns",
+    "rolldown": "$rolldown",
+    "vite": "$vite"
   }
 }

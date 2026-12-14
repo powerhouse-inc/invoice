@@ -1,95 +1,111 @@
+import { z } from "zod";
+
 const API_URL = "https://api.request.finance/invoices";
-const API_KEY = process.env.REQUEST_FINANCE_API_KEY; // Store in .env file
-const REQUEST_FINANCE_EMAIL = process.env.REQUEST_FINANCE_EMAIL;
 
-interface InvoicePaymentData {
-  buyerInfo: { email: string; [key: string]: unknown };
-  invoiceNumber?: string;
-  [key: string]: unknown;
-}
+const PaymentDataSchema = z.looseObject({
+  buyerInfo: z.looseObject({ email: z.string().optional() }),
+  invoiceNumber: z.string().optional(),
+});
 
-export interface RequestFinanceResponse {
-  errors?: string[];
-  invoiceLinks?: { pay: string };
-  id?: string;
-  [key: string]: unknown;
-}
+type InvoicePaymentData = z.infer<typeof PaymentDataSchema>;
 
-const REQUEST_HEADERS = {
-  Authorization: `${API_KEY}`,
-  "Content-Type": "application/json",
-  "X-Network": "mainnet",
-};
+const ResponseSchema = z.looseObject({
+  errors: z.array(z.string()).optional(),
+  invoiceLinks: z.looseObject({ pay: z.string() }).optional(),
+  id: z.string().min(1).optional(),
+});
 
-const getResponseData = async (
+export type RequestFinanceResponse = z.infer<typeof ResponseSchema>;
+
+async function readResponse(
   response: Response,
-): Promise<RequestFinanceResponse> => {
-  try {
-    return (await response.json()) as RequestFinanceResponse;
-  } catch {
-    return {
-      errors: [`Request failed with status ${response.status}`],
-    };
+): Promise<RequestFinanceResponse> {
+  if (!response.ok) {
+    throw new Error(`Request Finance returned HTTP ${response.status}`);
   }
-};
+  const body: unknown = await response.json();
+  const parsed = ResponseSchema.parse(body);
+  if (parsed.errors?.length) {
+    throw new Error("Request Finance reported errors", {
+      cause: parsed.errors,
+    });
+  }
+  return parsed;
+}
 
 export const requestDirectPayment = async (
   invoiceData: InvoicePaymentData | Record<string, unknown>,
 ): Promise<RequestFinanceResponse> => {
-  const data = invoiceData as InvoicePaymentData;
-  data.buyerInfo.email = REQUEST_FINANCE_EMAIL ?? data.buyerInfo.email;
-  console.log("Getting a request to create an invoice", data.invoiceNumber);
+  const apiKey = process.env.REQUEST_FINANCE_API_KEY;
+  const email = process.env.REQUEST_FINANCE_EMAIL;
+  if (!apiKey?.trim() || !email?.trim()) {
+    console.error(
+      "Request Finance requires REQUEST_FINANCE_API_KEY and REQUEST_FINANCE_EMAIL",
+    );
+    return { errors: ["Payment service is not configured"] };
+  }
+
+  const parsed = PaymentDataSchema.safeParse(invoiceData);
+  if (!parsed.success) {
+    console.warn(
+      "Invalid Request Finance payment data:",
+      z.prettifyError(parsed.error),
+    );
+    return {
+      errors: [
+        "Invalid paymentData: expected buyerInfo and optional string invoiceNumber and buyerInfo.email",
+      ],
+    };
+  }
+
+  const data = {
+    ...parsed.data,
+    buyerInfo: { ...parsed.data.buyerInfo, email },
+  };
+  const headers = {
+    Authorization: apiKey,
+    "Content-Type": "application/json",
+    "X-Network": "mainnet",
+  };
+
+  let invoiceId: string | undefined;
   try {
-    // First API call to create the invoice
-    const response = await fetch(API_URL, {
-      method: "POST",
-      headers: REQUEST_HEADERS,
-      body: JSON.stringify(invoiceData),
-    });
-
-    const responseData = await getResponseData(response);
-
-    if (!response.ok || !responseData.id) {
-      console.error("Error creating invoice: response", responseData);
-      return responseData;
+    console.log("Getting a request to create an invoice", data.invoiceNumber);
+    const created = await readResponse(
+      await fetch(API_URL, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(data),
+      }),
+    );
+    if (!created.id) {
+      throw new Error(
+        "Request Finance response omitted the created invoice ID",
+      );
     }
+    invoiceId = created.id;
+    console.log("Server: Invoice created successfully:", invoiceId);
 
-    console.log("Server: Invoice created successfully:", responseData.id);
-
-    try {
-      // Second API call to make it on-chain
-      const onChainResponse = await fetch(
-        `https://api.request.finance/invoices/${responseData.id}`,
-        {
-          method: "POST",
-          headers: REQUEST_HEADERS,
-          body: JSON.stringify({}),
-        },
+    return await readResponse(
+      await fetch(`${API_URL}/${encodeURIComponent(invoiceId)}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      }),
+    );
+  } catch (error) {
+    if (invoiceId) {
+      console.error(
+        "Error making Request Finance invoice on-chain:",
+        invoiceId,
+        error,
       );
-      const onChainData = await getResponseData(onChainResponse);
-
-      if (!onChainResponse.ok) {
-        console.error("Server: Error making invoice on-chain:", onChainData);
-        return onChainData;
-      }
-
-      console.log(
-        "Server: Invoice made on-chain successfully:",
-        onChainData.invoiceLinks,
-      );
-
-      // Send only one response
-      return onChainData;
-    } catch (error: unknown) {
-      console.error("Server: Error making invoice on-chain:", error);
       return {
-        errors: [error instanceof Error ? error.message : "Unknown error"],
+        id: invoiceId,
+        errors: ["Invoice was created but could not be made on-chain"],
       };
     }
-  } catch (error: unknown) {
-    console.error("Error creating invoice:", error);
-    return {
-      errors: [error instanceof Error ? error.message : "Unknown error"],
-    };
+    console.error("Error creating Request Finance invoice:", error);
+    return { errors: ["Could not create Request Finance invoice"] };
   }
 };

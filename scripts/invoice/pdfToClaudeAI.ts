@@ -1,10 +1,98 @@
 import { generateId } from "document-model";
-import { autoTagLineItems } from "./autoTagging.js";
+import { autoTagLineItems, type TaggedLineItem } from "./autoTagging.js";
 import { extractPdfText } from "./extractPdfText.js";
 import {
   validateExtractedInvoice,
   type ValidationReport,
 } from "./invoiceValidation.js";
+
+/** A value as `JSON.parse` produces it. */
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | Json[]
+  | { [key: string]: Json };
+
+/** A JSON object: the only kind of JSON value that has fields. */
+export type JsonObject = { [key: string]: Json };
+
+/** A JSON object as read: any field may be absent. */
+type JsonFields = Partial<JsonObject>;
+
+function isJson(value: unknown): value is Json {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return true;
+  }
+  if (Array.isArray(value)) return value.every(isJson);
+  return typeof value === "object" && Object.values(value).every(isJson);
+}
+
+function parseJson(text: string): Json {
+  const value: unknown = JSON.parse(text);
+  if (!isJson(value)) {
+    throw new Error("Failed to parse Claude response as valid JSON");
+  }
+  return value;
+}
+
+function isJsonObject(value: Json | undefined): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The fields of a parsed JSON value, read the way property access reads them:
+ * strings, numbers, booleans and arrays have none of the invoice fields, and
+ * `null` has no fields at all, so reading from it throws.
+ */
+function fieldsOf(value: Json): JsonObject {
+  if (value === null) {
+    throw new TypeError("Cannot read properties of null");
+  }
+  return isJsonObject(value) ? value : {};
+}
+
+/** `value?.[key]` for a parsed JSON value. */
+function optionalField(value: Json | undefined, key: string): Json | undefined {
+  if (value === null || value === undefined) return undefined;
+  const fields: JsonFields = fieldsOf(value);
+  return fields[key];
+}
+
+/** `String(value)` for a parsed JSON value. */
+function jsonToString(value: Json | undefined): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    // Array#join writes null elements as empty strings.
+    return value.map((v) => (v === null ? "" : jsonToString(v))).join(",");
+  }
+  if (isJsonObject(value)) return "[object Object]";
+  return String(value);
+}
+
+/** `parseFloat(value)` for a parsed JSON value: parseFloat reads `String(value)`. */
+function toFloat(value: Json | undefined): number {
+  return parseFloat(jsonToString(value));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** The text of the first content block of a Claude Messages API response. */
+function firstTextOf(result: unknown): string | undefined {
+  if (!isRecord(result) || !Array.isArray(result.content)) return undefined;
+  const block: unknown = result.content[0];
+  return isRecord(block) && typeof block.text === "string"
+    ? block.text
+    : undefined;
+}
 
 /**
  * Attempts to repair truncated JSON by closing unclosed brackets and braces.
@@ -314,16 +402,23 @@ You MUST output a single valid, complete JSON object. Do not truncate. Do not in
 `.trim();
 
 interface ClaudeCallResult {
-  rawJson: any;
+  rawJson: JsonObject;
   truncated: boolean;
 }
+
+type ClaudeContentBlock =
+  | { type: "text"; text: string }
+  | {
+      type: "document";
+      source: { type: "base64"; media_type: "application/pdf"; data: string };
+    };
 
 async function callClaude(
   base64Pdf: string,
   apiKey: string,
   extraSystemMessage?: string,
 ): Promise<ClaudeCallResult> {
-  const userContent: any[] = [];
+  const userContent: ClaudeContentBlock[] = [];
 
   if (extraSystemMessage) {
     userContent.push({ type: "text", text: extraSystemMessage });
@@ -359,17 +454,16 @@ async function callClaude(
     throw new Error(`Claude API error: ${response.status} - ${errorText}`);
   }
 
-  const result = await response.json();
-  const stopReason = result.stop_reason;
-  const truncated = stopReason === "max_tokens";
+  const result: unknown = await response.json();
+  const truncated = isRecord(result) && result.stop_reason === "max_tokens";
 
-  const responseText = result.content[0]?.text;
+  const responseText = firstTextOf(result);
   if (!responseText) {
     throw new Error("No response text from Claude API");
   }
 
   // Try to extract JSON from the response
-  let invoiceData;
+  let invoiceData: Json;
   try {
     const jsonMatch =
       responseText.match(/```json\s*([\s\S]*?)\s*```/) ||
@@ -378,22 +472,22 @@ async function callClaude(
     if (jsonMatch) {
       let jsonString = jsonMatch[1] || jsonMatch[0];
       jsonString = repairTruncatedJson(jsonString);
-      invoiceData = JSON.parse(jsonString);
+      invoiceData = parseJson(jsonString);
     } else {
-      invoiceData = JSON.parse(responseText);
+      invoiceData = parseJson(responseText);
     }
   } catch (parseError) {
     console.error("Failed to parse Claude response as JSON:", parseError);
     const jsonMatch = responseText.match(/\{[\s\S]*/);
     if (jsonMatch) {
       const repairedJson = repairTruncatedJson(jsonMatch[0]);
-      invoiceData = JSON.parse(repairedJson);
+      invoiceData = parseJson(repairedJson);
     } else {
       throw new Error("Failed to parse Claude response as valid JSON");
     }
   }
 
-  return { rawJson: invoiceData, truncated };
+  return { rawJson: fieldsOf(invoiceData), truncated };
 }
 
 /**
@@ -423,11 +517,83 @@ ${truncatedText}
   `.trim();
 }
 
+/**
+ * An issuer or payer as extracted. Values are the model's output passed
+ * through unchanged, so they are whatever JSON it returned.
+ */
+export type ProcessedParty = {
+  name: Json;
+  address: Json;
+  contactInfo: Json;
+  country: Json;
+  id: Json;
+  paymentRouting: Json;
+};
+
+export type ProcessedRejection = {
+  id: string;
+  reason: Json;
+  final: boolean;
+};
+
+export type ProcessedPayment = {
+  id: string;
+  processorRef: Json;
+  paymentDate: Json;
+  txnRef: Json;
+  confirmed: boolean;
+  issue: Json;
+  amount: number | null;
+};
+
+export type ProcessedLineItem = {
+  lineItemTag: Json[];
+  description: string;
+  quantity: number;
+  unitPriceTaxExcl: number;
+  unitPriceTaxIncl: number;
+  totalPriceTaxExcl: number;
+  totalPriceTaxIncl: number;
+  currency: Json;
+  id: string;
+  taxPercent: number;
+};
+
+/**
+ * The invoice extracted from a PDF. Fields other than the computed numbers,
+ * ids and line item descriptions are the model's output passed through.
+ */
+export type ProcessedInvoiceData = {
+  lineItems: TaggedLineItem<ProcessedLineItem>[];
+  rejections: ProcessedRejection[];
+  payments: ProcessedPayment[];
+  invoiceTags: Json[];
+  status?: Json;
+  invoiceNo?: Json;
+  dateIssued?: Json;
+  dateDue?: Json;
+  dateDelivered?: Json;
+  currency?: Json;
+  notes?: Json;
+  payAfter?: Json;
+  closureReason?: Json;
+  totalPriceTaxExcl?: number;
+  totalPriceTaxIncl?: number;
+  exported?: Json;
+  issuer?: ProcessedParty;
+  payer?: ProcessedParty;
+};
+
 export interface ExtractInvoiceResult {
-  invoiceData: any;
+  invoiceData: ProcessedInvoiceData;
   warnings: string[];
   invalidFields: string[];
-  confidence: Record<string, { level: string; evidence?: string | null }>;
+  /**
+   * The model's `_confidence` block, passed through unvalidated (or `{}`).
+   * Requested shape: `{ [fieldPath]: { level: "high" | "medium" | "low";
+   * evidence: string | null } }`.
+   */
+  confidence: Json;
   groundingAvailable: boolean;
   retried: boolean;
   truncated: boolean;
@@ -435,7 +601,7 @@ export interface ExtractInvoiceResult {
 
 export async function uploadPdfAndGetJsonClaude(
   inputDoc: string,
-): Promise<{ invoiceData: any } & Omit<ExtractInvoiceResult, "invoiceData">> {
+): Promise<ExtractInvoiceResult> {
   console.log("Starting PDF upload and processing with Claude AI");
 
   const apiKey = process.env.CLAUDE_API_KEY;
@@ -449,21 +615,18 @@ export async function uploadPdfAndGetJsonClaude(
   const rawTextPromise = extractPdfText(inputDoc);
 
   console.log("Sending request to Claude API...");
-  const [{ rawJson, truncated }, rawText] = await Promise.all([
+  const [first, rawText] = await Promise.all([
     callClaude(inputDoc, apiKey),
     rawTextPromise,
   ]);
 
   const groundingAvailable = rawText.trim() !== "";
-  if (truncated) {
-    console.warn(
-      "Warning: Claude response was truncated due to max_tokens limit",
-    );
-  }
-
   // First validation pass against the raw text
-  let validation: ValidationReport = validateExtractedInvoice(rawJson, rawText);
-  let finalRaw = rawJson;
+  let extraction = first;
+  let validation: ValidationReport = validateExtractedInvoice(
+    first.rawJson,
+    rawText,
+  );
   let retried = false;
 
   // Re-prompt once if any high-stakes field failed AND we have text to ground against.
@@ -487,7 +650,7 @@ export async function uploadPdfAndGetJsonClaude(
       if (
         secondValidation.invalidFields.length < validation.invalidFields.length
       ) {
-        finalRaw = second.rawJson;
+        extraction = second;
         validation = secondValidation;
         retried = true;
         console.log(
@@ -504,8 +667,12 @@ export async function uploadPdfAndGetJsonClaude(
   }
 
   // Merge truncation warning if applicable
+  const { rawJson, truncated } = extraction;
   const warnings = [...validation.warnings];
   if (truncated) {
+    console.warn(
+      "Warning: Claude response was truncated due to max_tokens limit",
+    );
     warnings.unshift(
       "Extraction was truncated by the model's output limit. Some line items may be missing — please review carefully.",
     );
@@ -516,8 +683,8 @@ export async function uploadPdfAndGetJsonClaude(
     );
   }
 
-  const processedInvoiceData = await processClaudeInvoiceData(finalRaw);
-  const confidence = (finalRaw && finalRaw._confidence) || {};
+  const processedInvoiceData = await processClaudeInvoiceData(rawJson);
+  const confidence = rawJson._confidence || {};
 
   return {
     invoiceData: processedInvoiceData,
@@ -530,8 +697,22 @@ export async function uploadPdfAndGetJsonClaude(
   };
 }
 
-async function processClaudeInvoiceData(rawData: any) {
-  const invoiceData: any = {
+/**
+ * A line item description. Auto-tagging lowercases it, so anything but a
+ * string (or a missing one) cannot be processed.
+ */
+function lineItemDescription(value: Json | undefined): string {
+  const description = value || "";
+  if (typeof description !== "string") {
+    throw new TypeError("Line item description must be a string");
+  }
+  return description;
+}
+
+async function processClaudeInvoiceData(
+  rawData: JsonFields,
+): Promise<ProcessedInvoiceData> {
+  const invoiceData: ProcessedInvoiceData = {
     lineItems: [],
     rejections: [],
     payments: [],
@@ -549,9 +730,9 @@ async function processClaudeInvoiceData(rawData: any) {
   if (rawData.payAfter) invoiceData.payAfter = rawData.payAfter;
   if (rawData.closureReason) invoiceData.closureReason = rawData.closureReason;
   if (rawData.totalPriceTaxExcl)
-    invoiceData.totalPriceTaxExcl = parseFloat(rawData.totalPriceTaxExcl);
+    invoiceData.totalPriceTaxExcl = toFloat(rawData.totalPriceTaxExcl);
   if (rawData.totalPriceTaxIncl)
-    invoiceData.totalPriceTaxIncl = parseFloat(rawData.totalPriceTaxIncl);
+    invoiceData.totalPriceTaxIncl = toFloat(rawData.totalPriceTaxIncl);
 
   // Tags
   if (rawData.invoiceTags && Array.isArray(rawData.invoiceTags)) {
@@ -565,73 +746,82 @@ async function processClaudeInvoiceData(rawData: any) {
 
   // Process issuer data
   if (rawData.issuer) {
+    const issuer: JsonFields = fieldsOf(rawData.issuer);
     invoiceData.issuer = {
-      name: rawData.issuer.name || null,
-      address: rawData.issuer.address || null,
-      contactInfo: rawData.issuer.contactInfo || { email: null, tel: null },
-      country: rawData.issuer.address?.country || null,
-      id: rawData.issuer.id || null,
-      paymentRouting: rawData.issuer.paymentRouting || null,
+      name: issuer.name || null,
+      address: issuer.address || null,
+      contactInfo: issuer.contactInfo || { email: null, tel: null },
+      country: optionalField(issuer.address, "country") || null,
+      id: issuer.id || null,
+      paymentRouting: issuer.paymentRouting || null,
     };
   }
 
   // Process payer data
   if (rawData.payer) {
+    const payer: JsonFields = fieldsOf(rawData.payer);
     invoiceData.payer = {
-      name: rawData.payer.name || null,
-      address: rawData.payer.address || null,
-      contactInfo: rawData.payer.contactInfo || { email: null, tel: null },
-      country: rawData.payer.address?.country || null,
-      id: rawData.payer.id || null,
-      paymentRouting: rawData.payer.paymentRouting || null,
+      name: payer.name || null,
+      address: payer.address || null,
+      contactInfo: payer.contactInfo || { email: null, tel: null },
+      country: optionalField(payer.address, "country") || null,
+      id: payer.id || null,
+      paymentRouting: payer.paymentRouting || null,
     };
   }
 
   // Process rejections
   if (rawData.rejections && Array.isArray(rawData.rejections)) {
-    invoiceData.rejections = rawData.rejections.map((rejection: any) => ({
-      id: generateId(),
-      reason: rejection.reason || "",
-      final: Boolean(rejection.final),
-    }));
+    invoiceData.rejections = rawData.rejections.map((entry) => {
+      const rejection: JsonFields = fieldsOf(entry);
+      return {
+        id: generateId(),
+        reason: rejection.reason || "",
+        final: Boolean(rejection.final),
+      };
+    });
   }
 
   // Process payments
   if (rawData.payments && Array.isArray(rawData.payments)) {
-    invoiceData.payments = rawData.payments.map((payment: any) => ({
-      id: generateId(),
-      processorRef: payment.processorRef || null,
-      paymentDate: payment.paymentDate || null,
-      txnRef: payment.txnRef || null,
-      confirmed: Boolean(payment.confirmed),
-      issue: payment.issue || null,
-      amount: payment.amount ? parseFloat(payment.amount) : null,
-    }));
+    invoiceData.payments = rawData.payments.map((entry) => {
+      const payment: JsonFields = fieldsOf(entry);
+      return {
+        id: generateId(),
+        processorRef: payment.processorRef || null,
+        paymentDate: payment.paymentDate || null,
+        txnRef: payment.txnRef || null,
+        confirmed: Boolean(payment.confirmed),
+        issue: payment.issue || null,
+        amount: payment.amount ? toFloat(payment.amount) : null,
+      };
+    });
   }
 
   // Process line items with auto-tagging
   if (rawData.lineItems && Array.isArray(rawData.lineItems)) {
-    const processedItems = rawData.lineItems.map((item: any) => ({
-      lineItemTag:
-        item.lineItemTag && Array.isArray(item.lineItemTag)
-          ? item.lineItemTag
-          : [],
-      description: item.description || "",
-      quantity: parseFloat(item.quantity) || 0,
-      unitPriceTaxExcl: parseFloat(item.unitPriceTaxExcl) || 0,
-      unitPriceTaxIncl:
-        parseFloat(item.unitPriceTaxIncl) ||
-        parseFloat(item.unitPriceTaxExcl) ||
-        0,
-      totalPriceTaxExcl: parseFloat(item.totalPriceTaxExcl) || 0,
-      totalPriceTaxIncl:
-        parseFloat(item.totalPriceTaxIncl) ||
-        parseFloat(item.totalPriceTaxExcl) ||
-        0,
-      currency: item.currency || rawData.currency || "USD",
-      id: generateId(),
-      taxPercent: parseFloat(item.taxPercent) || 0,
-    }));
+    const processedItems = rawData.lineItems.map((entry): ProcessedLineItem => {
+      const item: JsonFields = fieldsOf(entry);
+      return {
+        lineItemTag:
+          item.lineItemTag && Array.isArray(item.lineItemTag)
+            ? item.lineItemTag
+            : [],
+        description: lineItemDescription(item.description),
+        quantity: toFloat(item.quantity) || 0,
+        unitPriceTaxExcl: toFloat(item.unitPriceTaxExcl) || 0,
+        unitPriceTaxIncl:
+          toFloat(item.unitPriceTaxIncl) || toFloat(item.unitPriceTaxExcl) || 0,
+        totalPriceTaxExcl: toFloat(item.totalPriceTaxExcl) || 0,
+        totalPriceTaxIncl:
+          toFloat(item.totalPriceTaxIncl) ||
+          toFloat(item.totalPriceTaxExcl) ||
+          0,
+        currency: item.currency || rawData.currency || "USD",
+        id: generateId(),
+        taxPercent: toFloat(item.taxPercent) || 0,
+      };
+    });
 
     // Apply auto-tagging to processed items
     const taggedItems = await autoTagLineItems(processedItems);

@@ -1,30 +1,38 @@
 import { useMemo, useState, useCallback } from "react";
-import type { InvoiceLineItem } from "document-models/invoice";
+import type { InvoiceState } from "document-models/invoice";
 import {
-  calculateLineItemsTotal,
+  previewInvoiceTotals,
   type EditingItemOverlay,
 } from "../utils/utils.js";
 
+const NO_LINES: InvoiceState["lineItems"] = [];
+
 /**
- * Custom hook to manage live line item totals with editing overlay support.
- * Extracted per React 2026 best practices + project streamlining goals.
- *
- * Returns:
- * - totals (excl/incl)
- * - onEditingItemChange callback for child components (LineItemsTable)
+ * The invoice totals to show. They are the stored totals, except while a line
+ * item is being edited: then the edited line's previewed totals take its place.
+ * `onEditingItemChange` is how the line-item table reports that preview.
  */
-export function useLineItemTotals(lineItems: InvoiceLineItem[] | undefined) {
+export function useLineItemTotals(
+  invoice:
+    | Pick<
+        InvoiceState,
+        "lineItems" | "totalPriceTaxExcl" | "totalPriceTaxIncl"
+      >
+    | undefined,
+) {
   const [editingItemValues, setEditingItemValues] =
     useState<EditingItemOverlay | null>(null);
+  const lineItems = invoice?.lineItems ?? NO_LINES;
+  const totalPriceTaxExcl = invoice?.totalPriceTaxExcl ?? 0;
+  const totalPriceTaxIncl = invoice?.totalPriceTaxIncl ?? 0;
 
-  const itemsTotalTaxExcl = useMemo(
-    () => calculateLineItemsTotal(lineItems, editingItemValues, false),
-    [lineItems, editingItemValues],
-  );
-
-  const itemsTotalTaxIncl = useMemo(
-    () => calculateLineItemsTotal(lineItems, editingItemValues, true),
-    [lineItems, editingItemValues],
+  const totals = useMemo(
+    () =>
+      previewInvoiceTotals(
+        { lineItems, totalPriceTaxExcl, totalPriceTaxIncl },
+        editingItemValues,
+      ),
+    [lineItems, totalPriceTaxExcl, totalPriceTaxIncl, editingItemValues],
   );
 
   const onEditingItemChange = useCallback(
@@ -34,17 +42,10 @@ export function useLineItemTotals(lineItems: InvoiceLineItem[] | undefined) {
     [],
   );
 
-  // Cleanup editing overlay when unmounting or when items change significantly
-  // (the child component also cleans on unmount)
-  const clearEditing = useCallback(() => {
-    setEditingItemValues(null);
-  }, []);
-
   return {
-    itemsTotalTaxExcl,
-    itemsTotalTaxIncl,
+    itemsTotalTaxExcl: totals.totalPriceTaxExcl,
+    itemsTotalTaxIncl: totals.totalPriceTaxIncl,
     onEditingItemChange,
-    clearEditing,
   };
 }
 

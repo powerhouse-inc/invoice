@@ -1,18 +1,8 @@
-@import "@powerhousedao/design-system/theme.css";
-@custom-variant dark (&:where(.dark, .dark *));
+/* Package CSS goes in external-packages, between Connect's components and utilities. */
+@layer properties, theme, base, components, external-packages, utilities;
 @import "tailwindcss";
-@import "@powerhousedao/connect/style.css";
-
-@theme {
-  /* You can customize the theme by overriding the theme variables here */
-  /* See https://tailwindcss.com/docs/theme#using-a-custom-theme for details */
-
-  /* If you would prefer to use plain css, add your styles below this @theme tag as you normally would */
-
-  /* A sensible CSS reset is applied by default. If you would prefer to use a different reset or none at all, uncomment the following line */
-
-  /* --*: initial; */
-}
+/* Connect's tokens, rules and classes, generated in this one build. */
+@import "@powerhousedao/connect/tailwind.css";
 
 /* ──────────────────────────────────────────────────────────────────────────
    Editor form controls (document-engineering TextInput / Textarea / FormLabel)
@@ -56,7 +46,11 @@ label[class*="inline-flex items-center text-sm font-medium"] {
 /* Trigger hover. Only the Select trigger carries BOTH `dark:bg-charcoal-900`
    and `hover:bg-gray-100`, so this matches it without touching text inputs. */
 [class*="dark:bg-charcoal-900"][class*="hover:bg-gray-100"]:hover {
-  background-color: color-mix(in oklab, var(--foreground) 8%, transparent) !important;
+  background-color: color-mix(
+    in oklab,
+    var(--foreground) 8%,
+    transparent
+  ) !important;
   border-color: var(--border) !important;
 }
 
@@ -79,7 +73,11 @@ label[class*="inline-flex items-center text-sm font-medium"] {
 .select__list-item[data-selected="true"],
 .select__list-item[aria-selected="true"],
 .select__list-item:hover {
-  background-color: color-mix(in oklab, var(--foreground) 12%, transparent) !important;
+  background-color: color-mix(
+    in oklab,
+    var(--foreground) 12%,
+    transparent
+  ) !important;
 }
 /* Selection indicator box: filled state (bg-gray-900 → black) becomes primary;
    the empty box's border follows the border token */
@@ -149,10 +147,14 @@ div:has(> .select__search) {
    date number. Strip that fill on both the cell and its button, keep just the
    ring, and pin the number to --foreground so it stays readable. */
 .date-picker__calendar .date-picker__today:not(.date-picker__selected),
-.date-picker__calendar .date-picker__today:not(.date-picker__selected) > button {
+.date-picker__calendar
+  .date-picker__today:not(.date-picker__selected)
+  > button {
   background-color: transparent !important;
 }
-.date-picker__calendar .date-picker__today:not(.date-picker__selected) > button {
+.date-picker__calendar
+  .date-picker__today:not(.date-picker__selected)
+  > button {
   border: 2px solid var(--primary) !important;
   border-radius: 9999px !important;
   color: var(--foreground) !important;
@@ -167,7 +169,11 @@ div:has(> .select__search) {
    Bump the 18% up for a stronger highlight or down for a subtler one. */
 .date-picker__calendar
   .date-picker__day-button:hover:not([disabled]):not([aria-selected="true"]) {
-  background-color: color-mix(in oklab, var(--foreground) 18%, transparent) !important;
+  background-color: color-mix(
+    in oklab,
+    var(--foreground) 18%,
+    transparent
+  ) !important;
   color: var(--foreground) !important;
 }
 
@@ -247,13 +253,23 @@ div:has(> .select__search) {
 /* Hover → readable foreground overlay (matches the day hover) */
 .date-picker__month-grid--view > div:first-child button:hover,
 .date-picker__year-grid--view > div:first-child button:hover {
-  background-color: color-mix(in oklab, var(--foreground) 18%, transparent) !important;
+  background-color: color-mix(
+    in oklab,
+    var(--foreground) 18%,
+    transparent
+  ) !important;
   color: var(--foreground) !important;
 }
 /* Current year marker (bg-gray-100 + text-accent-foreground) → subtle primary
    tint instead of the white block, label stays --foreground */
-.date-picker__year-grid--view > div:first-child button[class*="text-accent-foreground"] {
-  background-color: color-mix(in oklab, var(--primary) 22%, transparent) !important;
+.date-picker__year-grid--view
+  > div:first-child
+  button[class*="text-accent-foreground"] {
+  background-color: color-mix(
+    in oklab,
+    var(--primary) 22%,
+    transparent
+  ) !important;
   color: var(--foreground) !important;
 }
 /* Selected year / active month (bg-gray-900 text-white) → solid primary pill,
@@ -278,11 +294,19 @@ div:has(> .select__search) {
   border-color: var(--border) !important;
 }
 .date-picker__date-footer button:hover {
-  background-color: color-mix(in oklab, var(--foreground) 18%, transparent) !important;
+  background-color: color-mix(
+    in oklab,
+    var(--foreground) 18%,
+    transparent
+  ) !important;
 }
 /* Active toggle (the library adds bg-gray-100) → subtle primary tint */
 .date-picker__date-footer button[class*="bg-gray-100"] {
-  background-color: color-mix(in oklab, var(--primary) 22%, transparent) !important;
+  background-color: color-mix(
+    in oklab,
+    var(--primary) 22%,
+    transparent
+  ) !important;
 }
 
 /* ──────────────────────────────────────────────────────────────────────────

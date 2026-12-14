@@ -1,11 +1,13 @@
 import { usePHToast } from "@powerhousedao/reactor-browser";
 import {
-  type DeleteLineItemInput,
-  type EditInvoiceInput,
+  actions,
+  type AddLineItemInput,
+  type EditLineItemInput,
+  type InvoiceAction,
   type InvoiceTag,
   useSelectedInvoiceDocument,
 } from "document-models/invoice";
-import { forwardRef, useState, useRef, type Dispatch } from "react";
+import { forwardRef, useState, useRef } from "react";
 import { Tag } from "lucide-react";
 import { NumberForm } from "./components/numberForm.js";
 import { TextInput } from "@powerhousedao/document-engineering/ui";
@@ -15,8 +17,17 @@ import { LineItemsEmptyState } from "./components/lineItemsEmptyState.js";
 import { TimeTrackingReportButton } from "./components/timeTrackingReportButton.js";
 import { LineItemReceiptButton } from "./components/lineItemReceiptButton.js";
 import { canEditInvoice } from "./utils/invoicePermissions.js";
-import { formatNumber, type EditingItemOverlay } from "./utils/utils.js";
+import {
+  getCurrencyPrecision,
+  type EditingItemOverlay,
+} from "./utils/utils.js";
 import { useEditableLineItem } from "./hooks/useEditableLineItem.js";
+import {
+  isAllowedNumberText,
+  isAllowedTaxText,
+  QUANTITY_PRECISION,
+  TAX_PERCENT_PRECISION,
+} from "./hooks/lineItemPricing.js";
 
 type LineItem = {
   currency: string;
@@ -31,215 +42,365 @@ type LineItem = {
   lineItemTag: InvoiceTag[];
 };
 
+// Shape of one entry in the zod issue list that document-model appends to
+// "Invalid action input: " errors.
+type ZodIssueLike = {
+  message: string;
+  path: unknown[];
+};
+
+function getErrorMessage(error: unknown): string | undefined {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof error.message === "string"
+  ) {
+    return error.message;
+  }
+  return undefined;
+}
+
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
+function isZodIssue(value: unknown): value is ZodIssueLike {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "message" in value &&
+    typeof value.message === "string" &&
+    "path" in value &&
+    Array.isArray(value.path)
+  );
+}
+
+/** Zod issues from an "Invalid action input: [...]" error, if it is one. */
+function parseZodIssues(message: string): ZodIssueLike[] | undefined {
+  const json = message.split("Invalid action input: ").at(1);
+  if (json === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (
+      isUnknownArray(parsed) &&
+      parsed.length > 0 &&
+      parsed.every(isZodIssue)
+    ) {
+      return parsed;
+    }
+  } catch {
+    // Not JSON: fall back to the plain message.
+  }
+  return undefined;
+}
+
+/** Money as the table shows it: grouped, 2 decimals up to the currency's precision. */
+function formatAmount(value: number, precision: number): string {
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: Math.min(2, precision),
+    maximumFractionDigits: precision,
+  });
+}
+
+function formatTaxPercent(value: number): string {
+  return value.toLocaleString("en-US", {
+    maximumFractionDigits: TAX_PERCENT_PRECISION,
+  });
+}
+
+function formatQuantity(value: number): string {
+  return value % 1 === 0 ? value.toString() : value.toFixed(QUANTITY_PRECISION);
+}
+
 type EditableLineItemProps = {
   readonly item: Partial<LineItem>;
-  readonly onSave: (item: LineItem) => void;
+  readonly onSave?: (input: AddLineItemInput) => void;
+  readonly onUpdate?: (input: EditLineItemInput) => void;
   readonly onCancel: () => void;
   readonly currency: string;
+  readonly isSaving: boolean;
   readonly onEditingItemChange?: (values: EditingItemOverlay | null) => void;
+  /** A version 1 invoice: its reducer needs all four prices. */
+  readonly sendAllPrices: boolean;
 };
 
 const EditableLineItem = forwardRef(function EditableLineItem(
   props: EditableLineItemProps,
   ref: React.Ref<HTMLTableRowElement>,
 ) {
-  const { item, onSave, onCancel, currency, onEditingItemChange } = props;
+  const {
+    item,
+    onSave,
+    onUpdate,
+    onCancel,
+    currency,
+    isSaving,
+    onEditingItemChange,
+    sendAllPrices,
+  } = props;
 
   const {
-    editedItem,
-    calculatedValues,
-    handleInputChange,
+    description,
+    priceError,
+    canSave,
+    displayValues,
+    currencyPrecision,
+    handleFieldChange,
+    handleFieldBlur,
     handleSave,
     handleDescriptionChange,
   } = useEditableLineItem({
     item,
     currency,
     onSave,
+    onUpdate,
     onEditingItemChange,
+    sendAllPrices,
   });
 
+  const isAllowedAmount = (raw: string) =>
+    isAllowedNumberText(raw, currencyPrecision);
+
   return (
-    <tr ref={ref} className="hover:bg-accent table-row text-foreground">
-      <td className="border border-border p-3 table-cell">
-        <TextInput
-          onBlur={() => {}}
-          onChange={handleDescriptionChange}
-          value={editedItem.description ?? ""}
-          placeholder="Description"
-          className="border-border"
-          onKeyDown={focusNextOnEnter}
-        />
-      </td>
-      <td className="border border-border p-3 table-cell">
-        <NumberForm
-          number={calculatedValues.quantity || 1}
-          precision={2}
-          handleInputChange={handleInputChange("quantity")}
-          placeholder="Quantity"
-          className="border-border"
-        />
-      </td>
-      <td className="border border-border p-3 table-cell">
-        <NumberForm
-          number={
-            calculatedValues.unitPriceTaxExcl % 1 === 0
-              ? calculatedValues.unitPriceTaxExcl.toString()
-              : calculatedValues.unitPriceTaxExcl.toFixed(2)
-          }
-          precision={2}
-          handleInputChange={handleInputChange("unitPriceTaxExcl")}
-          pattern="^-?\d*\.?\d*$"
-          placeholder="Unit Price (excl. tax)"
-          className="border-border"
-        />
-      </td>
-      <td className="border border-border p-3 text-right font-medium table-cell">
-        <NumberForm
-          number={calculatedValues.taxPercent}
-          precision={0}
-          pattern="^(100|[1-9]?[0-9])$"
-          handleInputChange={handleInputChange("taxPercent")}
-          placeholder="Tax %"
-          className="border-border"
-        />
-      </td>
-      <td className="border border-border p-3 text-right font-medium table-cell">
-        <NumberForm
-          number={
-            calculatedValues.totalPriceTaxExcl % 1 === 0
-              ? calculatedValues.totalPriceTaxExcl.toString()
-              : calculatedValues.totalPriceTaxExcl.toFixed(2)
-          }
-          precision={2}
-          handleInputChange={handleInputChange("totalPriceTaxExcl")}
-          pattern="^-?\d*\.?\d*$"
-          placeholder="Total (excl. tax)"
-          className="border-border"
-        />
-      </td>
-      <td className="border border-border p-3 text-right font-medium table-cell">
-        <NumberForm
-          number={
-            calculatedValues.totalPriceTaxIncl % 1 === 0
-              ? calculatedValues.totalPriceTaxIncl.toString()
-              : calculatedValues.totalPriceTaxIncl.toFixed(2)
-          }
-          precision={2}
-          handleInputChange={handleInputChange("totalPriceTaxIncl")}
-          pattern="^-?\d*\.?\d*$"
-          placeholder="Total (incl. tax)"
-          className="border-border"
-        />
-      </td>
-      <td className="border border-border p-3 table-cell">
-        <div className="flex items-center justify-center space-x-2">
-          {item.id ? (
-            <LineItemReceiptButton lineItemId={item.id} allowAttach={false} />
-          ) : null}
-          <button
-            className="rounded bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
-            onClick={handleSave}
+    <>
+      <tr ref={ref} className="hover:bg-accent table-row text-foreground">
+        <td className="border border-border p-3 table-cell">
+          <TextInput
+            onChange={handleDescriptionChange}
+            value={description}
+            placeholder="Description"
+            className="border-border"
+            onKeyDown={focusNextOnEnter}
+          />
+        </td>
+        <td className="border border-border p-3 table-cell">
+          <NumberForm
+            value={displayValues.quantity}
+            onValueChange={handleFieldChange("quantity")}
+            onBlur={handleFieldBlur("quantity")}
+            isAllowed={(raw) => isAllowedNumberText(raw, QUANTITY_PRECISION)}
+            placeholder="Quantity"
+            className="border-border"
+          />
+        </td>
+        <td className="border border-border p-3 table-cell">
+          <NumberForm
+            value={displayValues.unitPriceTaxExcl}
+            onValueChange={handleFieldChange("unitPriceTaxExcl")}
+            onBlur={handleFieldBlur("unitPriceTaxExcl")}
+            isAllowed={isAllowedAmount}
+            placeholder="Unit Price (excl. tax)"
+            className="border-border"
+          />
+        </td>
+        <td className="border border-border p-3 text-right font-medium table-cell">
+          <NumberForm
+            value={displayValues.taxPercent}
+            onValueChange={handleFieldChange("taxPercent")}
+            onBlur={handleFieldBlur("taxPercent")}
+            isAllowed={isAllowedTaxText}
+            placeholder="Tax %"
+            className="border-border"
+          />
+        </td>
+        <td className="border border-border p-3 text-right font-medium table-cell">
+          <NumberForm
+            value={displayValues.totalPriceTaxExcl}
+            onValueChange={handleFieldChange("totalPriceTaxExcl")}
+            onBlur={handleFieldBlur("totalPriceTaxExcl")}
+            isAllowed={isAllowedAmount}
+            placeholder="Total (excl. tax)"
+            className="border-border"
+          />
+        </td>
+        <td className="border border-border p-3 text-right font-medium table-cell">
+          <NumberForm
+            value={displayValues.totalPriceTaxIncl}
+            onValueChange={handleFieldChange("totalPriceTaxIncl")}
+            onBlur={handleFieldBlur("totalPriceTaxIncl")}
+            isAllowed={isAllowedAmount}
+            placeholder="Total (incl. tax)"
+            className="border-border"
+          />
+        </td>
+        <td className="border border-border p-3 table-cell">
+          <div className="flex items-center justify-center space-x-2">
+            {item.id ? (
+              <LineItemReceiptButton lineItemId={item.id} allowAttach={false} />
+            ) : null}
+            <button
+              type="button"
+              disabled={isSaving || !canSave}
+              title={priceError ?? undefined}
+              className="rounded bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
+              onClick={handleSave}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              className="rounded bg-muted px-2 py-0.5 text-xs text-foreground hover:bg-accent"
+              onClick={onCancel}
+            >
+              Cancel
+            </button>
+          </div>
+        </td>
+      </tr>
+      {priceError ? (
+        <tr>
+          <td
+            colSpan={7}
+            role="alert"
+            className="border border-border px-3 py-2 text-xs text-destructive"
           >
-            Save
-          </button>
-          <button
-            className="rounded bg-muted px-2 py-0.5 text-xs text-foreground hover:bg-accent"
-            onClick={onCancel}
-          >
-            Cancel
-          </button>
-        </div>
-      </td>
-    </tr>
+            {priceError}
+          </td>
+        </tr>
+      ) : null}
+    </>
   );
 });
 
 type LineItemsTableProps = {
   readonly lineItems: LineItem[];
   readonly currency: string;
-  readonly onAddItem: (item: LineItem) => void;
-  readonly onUpdateItem: (item: LineItem) => void;
-  readonly onDeleteItem: (input: DeleteLineItemInput) => void;
-  readonly onUpdateCurrency: (input: EditInvoiceInput) => void;
   readonly onEditingItemChange?: (values: EditingItemOverlay | null) => void;
-  readonly dispatch: Dispatch<any>;
   readonly paymentAccounts: InvoiceTag[];
 };
+
+/** The row being saved: "new" for the add row, else the item's id. */
+type PendingRow = string | null;
+
+const NEW_ROW = "new";
 
 export function LineItemsTable({
   lineItems,
   currency,
-  onAddItem,
-  onUpdateItem,
-  onDeleteItem,
   onEditingItemChange,
-  dispatch,
   paymentAccounts,
 }: LineItemsTableProps) {
   const toast = usePHToast();
   // Line items are invoice content: add/edit/delete freeze outside
   // DRAFT/REJECTED. "Manage Tags" and the receipt viewer stay available.
-  const [invoiceDocument] = useSelectedInvoiceDocument();
+  const [invoiceDocument, dispatch] = useSelectedInvoiceDocument();
   const canEdit = canEditInvoice(invoiceDocument.state.global.status);
+  // Version 2 derives a line's prices in the reducer; version 1 only checks
+  // them, so until the invoice is upgraded the row sends all four.
+  const sendAllPrices = invoiceDocument.state.document.version < 2;
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isAddingNew, setIsAddingNew] = useState(false);
+  const [pendingRow, setPendingRow] = useState<PendingRow>(null);
   const [showTagTable, setShowTagTable] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
 
+  const precision = getCurrencyPrecision(currency);
+  // Viewing a receipt stays possible in every status, so a locked invoice
+  // keeps the last column only when some line item has a receipt (or a row
+  // opened before the invoice was locked is still being edited).
+  const hasReceipts = invoiceDocument.state.global.lineItems.some(
+    (lineItem) => lineItem.receipts.length > 0,
+  );
+  const hasOpenRow = isAddingNew || editingId !== null;
+  const showActionsColumn = canEdit || hasReceipts || hasOpenRow;
+
+  function showError(title: string, message: string | undefined) {
+    toast?.(
+      <div>
+        <p className="font-semibold">{title}</p>
+        {message ? <p>{message}</p> : null}
+      </div>,
+      { type: "error" },
+    );
+  }
+
+  /** Toasts an error thrown while building an action (invalid input). */
+  function showInputError(title: string, error: unknown) {
+    const message = getErrorMessage(error);
+    const issues = message ? parseZodIssues(message) : undefined;
+    if (!issues) {
+      showError(title, message ?? "Invalid input data");
+      return;
+    }
+    toast?.(
+      <div>
+        <p className="font-semibold">{title}</p>
+        <p>{issues[0].message}: </p>
+        {issues.map((issue, index) => (
+          <ul key={index}>
+            <li className="text-destructive font-semibold">
+              - {issue.path.join(".")}
+            </li>
+          </ul>
+        ))}
+      </div>,
+      { type: "error" },
+    );
+  }
+
+  /**
+   * Dispatches a line-item action. `onApplied` runs only when the document
+   * accepted it; a rejection toasts the reducer's message and leaves the row
+   * as it is, with the user's values.
+   */
+  function dispatchLineItemAction(
+    createAction: () => InvoiceAction,
+    failureTitle: string,
+    row: PendingRow,
+    onApplied?: () => void,
+  ) {
+    let action: InvoiceAction;
+    try {
+      action = createAction();
+    } catch (error) {
+      showInputError(failureTitle, error);
+      return;
+    }
+    setPendingRow(row);
+    dispatch(
+      action,
+      (errors) => {
+        setPendingRow(null);
+        showError(failureTitle, errors[0]?.message);
+      },
+      (_document, { rejected }) => {
+        setPendingRow(null);
+        if (rejected.length === 0) onApplied?.();
+      },
+    );
+  }
+
   function handleAddClick() {
     setIsAddingNew(true);
   }
 
-  function handleSaveNewItem(item: LineItem) {
-    try {
-      onAddItem(item);
-    } catch (error: any) {
-      if (error?.message?.includes("Invalid action input:")) {
-        try {
-          const errorPart = error.message.split("Invalid action input: ")[1];
-          const zodError = JSON.parse(errorPart);
-          if (Array.isArray(zodError) && zodError.length > 0) {
-            const firstError = zodError[0];
-            const errorJSX = (
-              <div>
-                <p className="font-semibold">Failed to add line item</p>
-                <p>{firstError.message}: </p>
-                {zodError.map((err: any, index: number) => (
-                  <ul key={index}>
-                    <li className="text-destructive font-semibold">
-                      - {err.path.join(".")}
-                    </li>
-                  </ul>
-                ))}
-              </div>
-            );
+  function handleSaveNewItem(input: AddLineItemInput) {
+    dispatchLineItemAction(
+      () => actions.addLineItem(input),
+      "Failed to add line item",
+      NEW_ROW,
+      () => setIsAddingNew(false),
+    );
+  }
 
-            toast?.(errorJSX, {
-              type: "error",
-            });
-            return;
-          }
-        } catch (parseError) {
-          console.error("Failed to parse Zod error:", parseError);
-          toast?.("Invalid input data", {
-            type: "error",
-          });
-          return;
-        }
-      } else if (error?.message) {
-        toast?.(error.message, {
-          type: "error",
-        });
-        return;
-      }
+  function handleUpdateItem(input: EditLineItemInput) {
+    dispatchLineItemAction(
+      () => actions.editLineItem(input),
+      "Failed to update line item",
+      input.id,
+      () => setEditingId((current) => (current === input.id ? null : current)),
+    );
+  }
 
-      toast?.("Failed to add line item", {
-        type: "error",
-      });
-    }
-    setIsAddingNew(false);
+  function handleDeleteItem(id: string) {
+    dispatchLineItemAction(
+      () => actions.deleteLineItem({ id }),
+      "Failed to delete line item",
+      id,
+    );
   }
 
   function handleCancelNewItem() {
@@ -252,7 +413,7 @@ export function LineItemsTable({
     item: item.description,
     period: "", // Default value
     expenseAccount: "", // Default value
-    total: `${currency} ${formatNumber(item.totalPriceTaxIncl)}`,
+    total: `${currency} ${formatAmount(item.totalPriceTaxIncl, precision)}`,
     lineItemTag: item.lineItemTag,
   }));
 
@@ -272,11 +433,12 @@ export function LineItemsTable({
       {/* Line Items Section */}
       <div className="mt-4">
         {/* Header */}
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h4 className="text-xl font-semibold text-foreground">Line Items</h4>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <TimeTrackingReportButton />
             <button
+              type="button"
               onClick={() => setShowTagTable(true)}
               className="flex items-center gap-2 px-4 py-2 border border-input rounded-md hover:bg-accent transition-colors text-sm font-medium text-foreground"
               title="Manage Tags for All Line Items"
@@ -299,10 +461,13 @@ export function LineItemsTable({
 
         {/* Empty State */}
         {lineItems.length === 0 && !isAddingNew && (
-          <LineItemsEmptyState onAddItem={handleAddClick} />
+          <LineItemsEmptyState
+            onAddItem={canEdit ? handleAddClick : undefined}
+          />
         )}
 
-        {/* Table View */}
+        {/* Table View. The minimum width makes narrow screens scroll the
+            table sideways instead of squeezing the number columns. */}
         {(lineItems.length > 0 || isAddingNew) && (
           <div
             ref={tableContainerRef}
@@ -310,7 +475,7 @@ export function LineItemsTable({
           >
             <table
               ref={tableRef}
-              className="w-full table-fixed border-collapse bg-card text-foreground"
+              className="w-full min-w-[920px] table-fixed border-collapse bg-card text-foreground"
             >
               <colgroup>
                 <col style={{ width: "30%" }} />
@@ -319,7 +484,7 @@ export function LineItemsTable({
                 <col style={{ width: "8%" }} />
                 <col />
                 <col />
-                <col />
+                {showActionsColumn ? <col /> : null}
               </colgroup>
               <thead>
                 <tr className="bg-muted text-foreground">
@@ -341,9 +506,11 @@ export function LineItemsTable({
                   <th className="border-b border-border p-3 text-right text-foreground">
                     Total (incl. tax)
                   </th>
-                  <th className="border-b border-border p-3 text-center text-foreground">
-                    Actions
-                  </th>
+                  {showActionsColumn ? (
+                    <th className="border-b border-border p-3 text-center text-foreground">
+                      {canEdit || hasOpenRow ? "Actions" : "Receipt"}
+                    </th>
+                  ) : null}
                 </tr>
               </thead>
               <tbody>
@@ -353,72 +520,11 @@ export function LineItemsTable({
                       currency={currency}
                       item={item}
                       key={item.id}
+                      isSaving={pendingRow === item.id}
                       onCancel={() => setEditingId(null)}
-                      onSave={(updatedItem) => {
-                        try {
-                          onUpdateItem(updatedItem);
-                          setEditingId(null);
-                        } catch (error: any) {
-                          console.error(error);
-
-                          if (
-                            error?.message?.includes("Invalid action input:")
-                          ) {
-                            try {
-                              const zodError = JSON.parse(
-                                error.message.split(
-                                  "Invalid action input: ",
-                                )[1],
-                              );
-                              if (
-                                Array.isArray(zodError) &&
-                                zodError.length > 0
-                              ) {
-                                const firstError = zodError[0];
-                                const errorJSX = (
-                                  <div>
-                                    <p className="font-semibold">
-                                      Failed to update line item
-                                    </p>
-                                    <p>{firstError.message}: </p>
-                                    {zodError.map((err: any, index: number) => (
-                                      <ul key={index}>
-                                        <li className="text-destructive font-semibold">
-                                          - {err.path.join(".")}
-                                        </li>
-                                      </ul>
-                                    ))}
-                                  </div>
-                                );
-
-                                toast?.(errorJSX, {
-                                  type: "error",
-                                });
-                                return;
-                              }
-                            } catch (parseError) {
-                              console.error(
-                                "Failed to parse Zod error:",
-                                parseError,
-                              );
-                              toast?.("Invalid input data", {
-                                type: "error",
-                              });
-                              return;
-                            }
-                          } else if (error?.message) {
-                            toast?.(error.message, {
-                              type: "error",
-                            });
-                            return;
-                          }
-
-                          toast?.("Failed to update line item", {
-                            type: "error",
-                          });
-                        }
-                      }}
+                      onUpdate={handleUpdateItem}
                       onEditingItemChange={onEditingItemChange}
+                      sendAllPrices={sendAllPrices}
                     />
                   ) : (
                     <tr
@@ -429,49 +535,54 @@ export function LineItemsTable({
                         {item.description}
                       </td>
                       <td className="border-b border-border p-3 text-right table-cell">
-                        {item.quantity % 1 === 0
-                          ? item.quantity.toString()
-                          : item.quantity.toFixed(2)}
+                        {formatQuantity(item.quantity)}
                       </td>
                       <td className="border-b border-border p-3 text-right table-cell">
-                        {formatNumber(item.unitPriceTaxExcl)}
+                        {formatAmount(item.unitPriceTaxExcl, precision)}
                       </td>
                       <td className="border-b border-border p-3 text-right table-cell">
-                        {typeof item.taxPercent === "number"
-                          ? Math.round(item.taxPercent)
-                          : 0}
+                        {formatTaxPercent(
+                          typeof item.taxPercent === "number"
+                            ? item.taxPercent
+                            : 0,
+                        )}
                         %
                       </td>
                       <td className="border-b border-border p-3 text-right font-medium table-cell">
-                        {formatNumber(item.totalPriceTaxExcl)}
+                        {formatAmount(item.totalPriceTaxExcl, precision)}
                       </td>
                       <td className="border-b border-border p-3 text-right font-medium table-cell">
-                        {formatNumber(item.totalPriceTaxIncl)}
+                        {formatAmount(item.totalPriceTaxIncl, precision)}
                       </td>
-                      <td className="border-b border-border p-3 table-cell">
-                        <div className="flex items-center justify-center space-x-2">
-                          <LineItemReceiptButton lineItemId={item.id} />
-                          {/* Hidden outright rather than shown disabled:
-                              there is no path to editing a line item in a
-                              locked status, so an inert button is just noise. */}
-                          {canEdit && (
-                            <>
-                              <button
-                                className="rounded bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
-                                onClick={() => setEditingId(item.id)}
-                              >
-                                Edit
-                              </button>
-                              <button
-                                className="rounded bg-destructive px-2 py-0.5 text-xs text-destructive-foreground hover:bg-destructive/90"
-                                onClick={() => onDeleteItem({ id: item.id })}
-                              >
-                                Delete
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
+                      {showActionsColumn ? (
+                        <td className="border-b border-border p-3 table-cell">
+                          <div className="flex items-center justify-center space-x-2">
+                            <LineItemReceiptButton lineItemId={item.id} />
+                            {/* Hidden outright rather than shown disabled:
+                                there is no path to editing a line item in a
+                                locked status, so an inert button is just noise. */}
+                            {canEdit && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="rounded bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
+                                  onClick={() => setEditingId(item.id)}
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={pendingRow === item.id}
+                                  className="rounded bg-destructive px-2 py-0.5 text-xs text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
+                                  onClick={() => handleDeleteItem(item.id)}
+                                >
+                                  Delete
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      ) : null}
                     </tr>
                   ),
                 )}
@@ -479,9 +590,11 @@ export function LineItemsTable({
                   <EditableLineItem
                     currency={currency}
                     item={{}}
+                    isSaving={pendingRow === NEW_ROW}
                     onCancel={handleCancelNewItem}
                     onSave={handleSaveNewItem}
                     onEditingItemChange={onEditingItemChange}
+                    sendAllPrices={sendAllPrices}
                   />
                 ) : null}
               </tbody>

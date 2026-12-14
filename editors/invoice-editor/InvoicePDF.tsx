@@ -2,166 +2,221 @@ import { Document, Page, Text, View, StyleSheet } from "@react-pdf/renderer";
 import type {
   InvoiceState,
   InvoiceLineItem as InvoiceLineItemType,
+  LegalEntity,
   Maybe,
   PaymentRouting,
 } from "document-models/invoice";
-import countries from "world-countries";
+import {
+  currencyDecimals,
+  formatDecimal,
+  formatInvoiceDate,
+  formatMoney,
+  roundTo,
+} from "./invoiceFormat.js";
 
-type Country = {
-  name: {
-    common: string;
-    official: string;
-    native?: Record<string, { common: string; official: string }>;
-  };
-  cca2: string;
-};
-const countriesArray = countries as unknown as Country[];
+const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
 
-function getCountryName(countryCode: string) {
-  const country = countriesArray.find((c) => c.cca2 === countryCode);
-  return country?.name.common;
+/** The English name of an ISO 3166 country code ("PL" → "Poland"), else the value. */
+function getCountryName(countryCode: Maybe<string> | undefined): string {
+  const code = countryCode?.trim();
+  if (!code) return "";
+  if (!/^[A-Za-z]{2}$/.test(code)) return code;
+  try {
+    return regionNames.of(code.toUpperCase()) ?? code;
+  } catch {
+    return code;
+  }
 }
 
-// Create styles
+/** The non-empty parts, comma separated ("Łódź, Poland", never ", , Poland"). */
+function joinParts(parts: Array<Maybe<string> | undefined>): string {
+  return parts
+    .map((part) => part?.trim())
+    .filter(Boolean)
+    .join(", ");
+}
+
+/** Keeps names and ids whole instead of hyphenating them across lines. */
+const noHyphenation = (word: string) => [word];
+
+const PAGE_PADDING_X = 30;
+
 const styles = StyleSheet.create({
-  defaultText: {
-    fontFamily: "Helvetica", // Built-in font as fallback
-  },
-  pageBackground: {
-    backgroundColor: "#f8fafc",
-  },
   page: {
-    flexDirection: "column",
+    fontFamily: "Helvetica",
+    fontSize: 10,
+    color: "#111827",
     backgroundColor: "#FFFFFF",
-    padding: 15,
-    margin: 15,
-    height: "92%",
-    borderRadius: 15,
-    borderColor: "#fcfbfb",
-    borderWidth: 0.5,
+    paddingTop: 40,
+    paddingBottom: 56,
+    paddingHorizontal: PAGE_PADDING_X,
   },
-  header: {
-    marginBottom: 20,
+  runningHeader: {
+    position: "absolute",
+    top: 16,
+    left: PAGE_PADDING_X,
+    right: PAGE_PADDING_X,
+    fontSize: 8,
+    color: "#9ea0a2",
+    textAlign: "right",
+  },
+  footer: {
+    position: "absolute",
+    bottom: 22,
+    left: PAGE_PADDING_X,
+    right: PAGE_PADDING_X,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
+    borderTopWidth: 0.5,
+    borderTopColor: "#E5E7EB",
+    paddingTop: 6,
   },
-  title: {
-    fontSize: 12,
+  footerText: {
+    fontSize: 9,
+    color: "#374151",
+  },
+  pageNumber: {
+    fontSize: 9,
+    color: "#6B7280",
+    textAlign: "right",
+  },
+  issuerName: {
+    fontSize: 18,
     fontWeight: "bold",
-    fontFamily: "Helvetica",
+    marginBottom: 20,
+    paddingRight: 100,
   },
-  invoiceNumber: {
+  metaRow: {
+    flexDirection: "row",
+    gap: 10,
+    alignItems: "flex-start",
+  },
+  metaLabel: {
     fontSize: 11,
-    marginLeft: 0,
+    marginBottom: 4,
+    color: "#9ea0a2",
   },
-  section: {
-    margin: 10,
-    padding: 10,
+  metaValue: {
+    fontSize: 11,
+  },
+  parties: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginTop: 20,
+  },
+  partyColumn: {
+    width: "48%",
+    minWidth: 0,
+    flexDirection: "column",
   },
   sectionTitle: {
     marginBottom: 5,
     fontSize: 12,
-    marginRight: 4,
-    fontFamily: "Helvetica",
     color: "#9ea0a2",
-    fontWeight: "normal",
   },
   row: {
     flexDirection: "row",
-    marginBottom: 0,
   },
-  label: {
-    width: 70,
-    color: "#4B5563", // text-gray-600
-    fontSize: 10,
+  infoLabel: {
+    color: "#9ea0a2",
+    fontSize: 9,
+    marginRight: 5,
+    width: 62,
   },
-  value: {
-    flex: 1,
-    fontSize: 10,
+  infoValue: {
+    fontSize: 9,
+    color: "#4B5563",
+    marginBottom: 4,
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 0,
   },
-  gridContainer: {
+  paymentSection: {
+    marginTop: 16,
+  },
+  paymentColumns: {
     flexDirection: "row",
-    marginHorizontal: 5,
-    marginTop: 20,
+    gap: 12,
   },
-  gridColumn: {
-    flex: 2,
+  paymentColumn: {
+    flex: 1,
   },
   table: {
     marginTop: 20,
   },
   tableHeader: {
     flexDirection: "row",
-    backgroundColor: "#fff",
-    padding: 8,
+    paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: "#E5E7EB",
-    fontSize: 10,
+    fontSize: 9,
     textTransform: "uppercase",
     color: "#9ea0a2",
-    fontWeight: "normal",
     letterSpacing: 1,
   },
   tableRow: {
     flexDirection: "row",
-    borderBottomWidth: 0,
-    paddingVertical: 8,
-    fontSize: 10,
+    paddingVertical: 6,
+    borderBottomWidth: 0.5,
+    borderBottomColor: "#F3F4F6",
     alignItems: "flex-start",
   },
-  itemName: {
-    fontWeight: "bold",
-    fontSize: 10,
-    color: "#374151",
-    marginBottom: 2,
-  },
   itemDescription: {
-    fontSize: 10,
-    color: "#6B7280",
-    fontWeight: "normal",
+    fontWeight: "bold",
+    color: "#374151",
   },
-  tableCol40: {
-    width: "30%",
+  colDescription: {
+    width: "36%",
     paddingRight: 8,
   },
-  tableCol15: {
-    width: "15%",
+  colQuantity: {
+    width: "10%",
     textAlign: "right",
   },
-  tableCol12: {
-    width: "15%",
+  colUnitPrice: {
+    width: "18%",
     textAlign: "right",
   },
-  tableCol18: {
-    width: "20%",
+  colTax: {
+    width: "12%",
     textAlign: "right",
+  },
+  colTotal: {
+    width: "24%",
+    textAlign: "right",
+  },
+  summary: {
+    flexDirection: "row",
+    gap: 20,
+    marginTop: 20,
+  },
+  notes: {
+    flex: 1,
+  },
+  notesText: {
+    fontSize: 9,
+    color: "#4B5563",
   },
   totals: {
-    marginTop: 20,
-    marginRight: 0,
+    flex: 1,
     alignItems: "flex-end",
-    width: "100%",
   },
   totalRow: {
     flexDirection: "row",
-    marginBottom: 8,
     justifyContent: "flex-end",
+    marginBottom: 8,
     width: "100%",
   },
   totalLabel: {
     marginRight: 8,
     color: "#6B7280",
-    fontSize: 10,
-    fontWeight: "normal",
     width: 120,
     textAlign: "right",
   },
   totalValue: {
     width: 160,
     textAlign: "right",
-    fontSize: 10,
-    fontWeight: "normal",
     color: "#374151",
   },
   totalRowBold: {
@@ -170,13 +225,10 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: "#E5E7EB",
     paddingTop: 8,
-    marginTop: 8,
     width: "100%",
   },
   totalLabelBold: {
     marginRight: 8,
-    color: "#000",
-    fontSize: 10,
     fontWeight: "bold",
     width: 120,
     textAlign: "right",
@@ -184,129 +236,56 @@ const styles = StyleSheet.create({
   totalValueBold: {
     width: 160,
     textAlign: "right",
-    fontSize: 10,
     fontWeight: "bold",
-    color: "#000",
-  },
-  status: {
-    fontSize: 10,
-    fontWeight: "bold",
-    color: "#1F2937",
-    marginLeft: 4,
-  },
-  totalAmount: {
-    fontSize: 20,
-    paddingTop: 7,
-    fontWeight: "bold",
-    color: "#black",
-  },
-  paymentSection: {
-    marginTop: 10,
-    marginBottom: 10,
-  },
-  paymentTitle: {
-    fontSize: 12,
-    fontWeight: "bold",
-    marginBottom: 10,
-    color: "#1F2937",
-  },
-  paymentRow: {
-    flexDirection: "row",
-    marginBottom: 4,
-  },
-  logo: {
-    width: 170,
-    marginTop: -15,
-    marginLeft: -15,
-  },
-  invoiceLabel: {
-    fontSize: 11,
-    marginRight: 2,
-    marginBottom: 4,
-    fontFamily: "Helvetica",
-    color: "#9ea0a2",
-    fontWeight: "normal",
-  },
-  companyInfo: {
-    fontSize: 9,
-    color: "#4B5563",
-    marginBottom: 4,
-    flexShrink: 1,
-    flexGrow: 1,
-    minWidth: 0,
-    paddingRight: 1,
-    wordBreak: "break-all",
-  },
-  companyInfoLabel: {
-    color: "#9ea0a2",
-    fontSize: 9,
-    marginRight: 5,
-    minWidth: 50,
-  },
-  companyName: {
-    fontSize: 9,
-    fontWeight: "bold",
-    marginBottom: 4,
-  },
-  termsTitle: {
-    fontSize: 10,
-    color: "#6B7280",
-    fontWeight: "bold",
-    marginTop: 0,
-    marginBottom: 4,
-    fontFamily: "Helvetica",
-  },
-  termsText: {
-    fontSize: 10,
-    color: "#374151",
-    fontWeight: "normal",
-    fontFamily: "Helvetica",
   },
 });
 
-// Format date to readable string
-const formatDate = (dateString: Maybe<string>) => {
-  if (!dateString) return "";
-  const date = new Date(dateString);
-  const day = String(date.getDate()).padStart(2, "0");
-  const month = date
-    .toLocaleString("default", { month: "short" })
-    .toUpperCase();
-  const year = date.getFullYear();
-  return `${day}/${month}/${year}`;
-};
+/** `amount` in the invoice currency, with a non-breaking space before the code. */
+function formatCurrency(amount: number, currency: string): string {
+  return `${formatMoney(amount, currency)} ${currency}`;
+}
 
-// Format currency
-const formatCurrency = (amount: number, currency: string) => {
-  // Format number with appropriate decimal places
-  const formattedAmount = formatNumber(amount);
-  // Use non-breaking space to keep currency inline with value
-  return `${formattedAmount}\u00A0${currency}`;
-};
-
-// Helper function to format numbers with appropriate decimal places
-function formatNumber(value: number): string {
-  // Check if the value has decimal places
-  const hasDecimals = value % 1 !== 0;
-
-  // If no decimals or only trailing zeros after 2 decimal places, show 2 decimal places
-  if (!hasDecimals || value.toFixed(5).endsWith("000")) {
-    return Number(value.toFixed(2)).toLocaleString("en-US", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
-  }
-
-  // Otherwise, show actual decimal places up to 5
-  const stringValue = value.toString();
-  const decimalPart = stringValue.split(".")[1] || "";
-
-  // Determine how many decimal places to show (up to 5)
-  const decimalPlaces = Math.min(Math.max(2, decimalPart.length), 5);
-  return Number(value).toLocaleString("en-US", {
-    minimumFractionDigits: decimalPlaces,
-    maximumFractionDigits: decimalPlaces,
+/**
+ * A unit price: rounded like money, but keeping up to four decimals when the
+ * price has them (an hourly rate of 39.6627 stays 39.6627, never "39.66270").
+ */
+function formatUnitPrice(amount: number, currency: string): string {
+  const decimals = Math.max(currencyDecimals(currency), 4);
+  const value = roundTo(amount, decimals).toLocaleString("en-US", {
+    minimumFractionDigits: Math.min(2, currencyDecimals(currency)),
+    maximumFractionDigits: decimals,
   });
+  return `${value} ${currency}`;
+}
+
+function formatQuantity(quantity: number): string {
+  return roundTo(quantity, 4).toLocaleString("en-US", {
+    maximumFractionDigits: 4,
+  });
+}
+
+/**
+ * The invoice totals, rounded to the currency's precision. The total is the
+ * stored line total (what the payment flows charge); the tax is the
+ * difference, so subtotal + tax = total always holds on the page.
+ */
+function invoiceTotals(invoice: InvoiceState) {
+  const decimals = currencyDecimals(invoice.currency);
+  const subtotal = roundTo(
+    invoice.lineItems.reduce(
+      (sum, item) => sum + item.quantity * item.unitPriceTaxExcl,
+      0,
+    ),
+    decimals,
+  );
+  const total = roundTo(
+    invoice.lineItems.reduce(
+      (sum, item) => sum + item.quantity * item.unitPriceTaxIncl,
+      0,
+    ),
+    decimals,
+  );
+  return { subtotal, tax: roundTo(total - subtotal, decimals), total };
 }
 
 interface InvoicePDFProps {
@@ -318,655 +297,316 @@ export const InvoicePDF: React.FC<InvoicePDFProps> = ({
   invoice,
   fiatMode,
 }) => {
-  const MAX_ITEMS_FIRST_PAGE = 15;
-  const MAX_ITEMS_OTHER_PAGES = 20;
-
-  // Helper to chunk line items with different first page size
-  function chunkLineItems(
-    lineItems: InvoiceLineItemType[],
-    firstPageSize: number,
-    otherPageSize: number,
-  ) {
-    if (lineItems.length <= firstPageSize) return [lineItems];
-    const chunks = [lineItems.slice(0, firstPageSize)];
-    let i = firstPageSize;
-    while (i < lineItems.length) {
-      chunks.push(lineItems.slice(i, i + otherPageSize));
-      i += otherPageSize;
-    }
-    return chunks;
-  }
-
-  const lineItemChunks = chunkLineItems(
-    invoice.lineItems,
-    MAX_ITEMS_FIRST_PAGE,
-    MAX_ITEMS_OTHER_PAGES,
-  );
-  const totalPages = lineItemChunks.length;
+  const totals = invoiceTotals(invoice);
+  const dueDate = formatInvoiceDate(invoice.dateDue);
+  const deliveryDate = formatInvoiceDate(invoice.dateDelivered);
+  const runningTitle = joinParts([
+    invoice.issuer.name,
+    invoice.invoiceNo ? `Invoice ${invoice.invoiceNo}` : null,
+  ]);
 
   return (
     <Document>
-      {lineItemChunks.map((items, pageIndex) => (
-        <Page key={pageIndex} size="A4" style={styles.pageBackground}>
-          <View style={styles.page}>
-            {/* Only show header and info on first page */}
-            {pageIndex === 0 && (
-              <>
-                <View
-                  style={{
-                    flexDirection: "row",
-                    justifyContent: "space-between",
-                    alignItems: "flex-start",
-                  }}
-                >
-                  <View
-                    style={{
-                      flexDirection: "column",
-                      alignItems: "flex-start",
-                      marginRight: 0,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 18,
-                        fontWeight: "bold",
-                        marginBottom: 20,
-                        paddingRight: 100,
-                        marginRight: 0,
-                      }}
-                      hyphenationCallback={(word) => [word]}
-                    >
-                      {invoice.issuer.name}
-                    </Text>
+      <Page size="A4" style={styles.page} wrap>
+        {/* Running header on the pages after the first */}
+        <Text
+          fixed
+          style={styles.runningHeader}
+          render={({ pageNumber }) => (pageNumber > 1 ? runningTitle : "")}
+        />
 
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        gap: 10,
-                        alignItems: "flex-start",
-                        width: "100%",
-                        flexWrap: "nowrap",
-                      }}
-                    >
-                      <View style={{ width: "30%" }}>
-                        <Text style={styles.invoiceLabel}>Invoice number</Text>
-                        <Text style={[styles.invoiceNumber]} wrap>
-                          {invoice.invoiceNo}
-                        </Text>
-                      </View>
-                      <View style={{ width: "15%" }}>
-                        <Text style={styles.invoiceLabel}>Invoice date</Text>
-                        <Text style={styles.invoiceNumber}>
-                          {formatDate(invoice.dateIssued)}
-                        </Text>
-                      </View>
-                      {invoice.dateDelivered && (
-                        <View style={{ width: "15%" }}>
-                          <Text style={styles.invoiceLabel}>Delivery date</Text>
-                          <Text style={styles.invoiceNumber}>
-                            {formatDate(invoice.dateDelivered)}
-                          </Text>
-                        </View>
-                      )}
-                      <View style={{ width: "20%" }}>
-                        <Text style={styles.invoiceLabel}>Due date</Text>
-                        <Text style={styles.invoiceNumber}>
-                          {formatDate(invoice.dateDue)}
-                        </Text>
-                      </View>
-                      <View style={{ width: "20%" }}>
-                        <Text style={styles.invoiceLabel}>
-                          Invoice of {invoice.currency}
-                        </Text>
-                        <Text
-                          style={[styles.invoiceNumber, { fontWeight: "bold" }]}
-                        >
-                          {formatNumber(invoice.totalPriceTaxIncl)}
-                        </Text>
-                      </View>
-                    </View>
-                  </View>
-                </View>
-
-                {/* Issuer and Payer Information */}
-                <View
-                  style={{
-                    flexDirection: "row",
-                    justifyContent: "space-between",
-                    marginTop: 20,
-                  }}
-                >
-                  {/* Issuer */}
-                  <View
-                    style={{
-                      width: "48%",
-                      minWidth: 0,
-                      flexDirection: "column",
-                      paddingRight: 30,
-                      marginRight: 20,
-                    }}
-                  >
-                    <Text style={styles.sectionTitle}>Issuer</Text>
-                    <View style={styles.row}>
-                      <Text style={styles.companyInfoLabel}>Name:</Text>
-                      <Text style={styles.companyInfo} wrap>
-                        {invoice.issuer.name}
-                      </Text>
-                    </View>
-                    <View style={styles.row}>
-                      <Text style={styles.companyInfoLabel}>Tax/Corp ID:</Text>
-                      <Text style={styles.companyInfo}>
-                        {invoice.issuer.id?.taxId ||
-                          invoice.issuer.id?.corpRegId ||
-                          ""}
-                      </Text>
-                    </View>
-                    <View style={styles.row}>
-                      <Text style={styles.companyInfoLabel}>Address:</Text>
-                      <Text style={styles.companyInfo} wrap>
-                        {invoice.issuer.address?.streetAddress || ""}
-                      </Text>
-                    </View>
-                    {invoice.issuer.address?.extendedAddress && (
-                      <View style={styles.row}>
-                        <Text style={styles.companyInfoLabel}></Text>
-                        <Text style={styles.companyInfo} wrap>
-                          {invoice.issuer.address?.extendedAddress || ""}
-                        </Text>
-                      </View>
-                    )}
-                    <View style={styles.row}>
-                      <Text style={styles.companyInfoLabel}></Text>
-                      <Text style={styles.companyInfo} wrap>
-                        {invoice.issuer.address?.city || ""},{" "}
-                        {invoice.issuer.address?.stateProvince || ""},{" "}
-                        {getCountryName(
-                          invoice.issuer.address?.country || "",
-                        ) || ""}
-                      </Text>
-                    </View>
-                    <View style={styles.row}>
-                      <Text style={styles.companyInfoLabel}>Postcode:</Text>
-                      <Text style={styles.companyInfo}>
-                        {invoice.issuer.address?.postalCode || "00000"}
-                      </Text>
-                    </View>
-                    {invoice.issuer.contactInfo?.email && (
-                      <View style={styles.row}>
-                        <Text style={styles.companyInfoLabel}>Email:</Text>
-                        <Text style={styles.companyInfo} wrap>
-                          {invoice.issuer.contactInfo.email}
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-
-                  {/* Payer */}
-                  <View
-                    style={{
-                      width: "48%",
-                      minWidth: 0,
-                      flexDirection: "column",
-                      paddingRight: 0,
-                      marginRight: 10,
-                    }}
-                  >
-                    <Text style={styles.sectionTitle}>Payer</Text>
-                    <View style={styles.row}>
-                      <Text style={styles.companyInfoLabel}>Name:</Text>
-                      <Text
-                        style={styles.companyInfo}
-                        wrap
-                        hyphenationCallback={(word) => [word]}
-                      >
-                        {invoice.payer.name}
-                      </Text>
-                    </View>
-                    <View style={styles.row}>
-                      <Text style={styles.companyInfoLabel}>Tax/Corp ID:</Text>
-                      <Text style={styles.companyInfo}>
-                        {invoice.payer.id?.taxId ||
-                          invoice.payer.id?.corpRegId ||
-                          ""}
-                      </Text>
-                    </View>
-                    <View style={styles.row}>
-                      <Text style={styles.companyInfoLabel}>Address:</Text>
-                      <Text
-                        style={styles.companyInfo}
-                        wrap
-                        hyphenationCallback={(word) => [word]}
-                      >
-                        {invoice.payer.address?.streetAddress || ""}
-                      </Text>
-                    </View>
-                    {invoice.payer.address?.extendedAddress && (
-                      <View style={styles.row}>
-                        <Text
-                          style={styles.companyInfoLabel}
-                          hyphenationCallback={(word) => [word]}
-                        ></Text>
-                        <Text
-                          style={styles.companyInfo}
-                          wrap
-                          hyphenationCallback={(word) => [word]}
-                        >
-                          {invoice.payer.address?.extendedAddress || ""}
-                        </Text>
-                      </View>
-                    )}
-                    <View style={styles.row}>
-                      <Text
-                        style={styles.companyInfoLabel}
-                        hyphenationCallback={(word) => [word]}
-                      ></Text>
-                      <Text
-                        style={styles.companyInfo}
-                        wrap
-                        hyphenationCallback={(word) => [word]}
-                      >
-                        {invoice.payer.address?.city || ""},{" "}
-                        {invoice.payer.address?.stateProvince || ""},{" "}
-                        {getCountryName(invoice.payer.address?.country || "") ||
-                          ""}
-                      </Text>
-                    </View>
-                    <View style={styles.row}>
-                      <Text style={styles.companyInfoLabel}>Postcode:</Text>
-                      <Text
-                        style={styles.companyInfo}
-                        hyphenationCallback={(word) => [word]}
-                      >
-                        {invoice.payer.address?.postalCode || ""}
-                      </Text>
-                    </View>
-                    {invoice.payer.contactInfo?.email && (
-                      <View style={styles.row}>
-                        <Text style={styles.companyInfoLabel}>Email:</Text>
-                        <Text style={styles.companyInfo} wrap>
-                          {invoice.payer.contactInfo.email}
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-
-                  {/* Right column previously held dates; now empty */}
-                </View>
-
-                {/* Payment Information */}
-                <View style={[styles.paymentSection, { marginLeft: 0 }]}>
-                  <Text style={styles.sectionTitle}>Payment Information</Text>
-                  {fiatMode ? (
-                    <div>
-                      <PaymentSectionFiat
-                        paymentRouting={invoice.issuer.paymentRouting}
-                      />
-                    </div>
-                  ) : (
-                    <PaymentSectionCrypto
-                      paymentRouting={invoice.issuer.paymentRouting}
-                    />
-                  )}
-                </View>
-              </>
-            )}
-
-            {/* Table header and line items for this page */}
-            <View style={styles.table}>
-              <View style={styles.tableHeader}>
-                <Text style={styles.tableCol40}>Description</Text>
-                <Text style={styles.tableCol15}>Quantity</Text>
-                <Text style={styles.tableCol18}>Unit Price</Text>
-                <Text style={styles.tableCol12}>Tax</Text>
-                <Text style={styles.tableCol18}>Total</Text>
-              </View>
-              {items.map((item, index) => (
-                <InvoiceLineItem
-                  key={index + pageIndex * 1000}
-                  item={item}
-                  currency={invoice.currency}
-                />
-              ))}
+        {/* Header */}
+        <View wrap={false}>
+          <Text style={styles.issuerName} hyphenationCallback={noHyphenation}>
+            {invoice.issuer.name}
+          </Text>
+          <View style={styles.metaRow}>
+            <View style={{ flexGrow: 1.6, flexBasis: 0 }}>
+              <Text style={styles.metaLabel}>Invoice number</Text>
+              <Text style={styles.metaValue}>{invoice.invoiceNo}</Text>
             </View>
-
-            {/* Totals and terms only on last page */}
-            {pageIndex === totalPages - 1 && (
-              <>
-                <View style={{ flexDirection: "row", gap: 20 }}>
-                  {/* Notes Column */}
-                  <View
-                    style={{
-                      flex: 1,
-                      marginTop: 20,
-                    }}
-                  >
-                    <Text style={[styles.sectionTitle, { marginBottom: 10 }]}>
-                      {invoice.notes ? "Notes" : ""}
-                    </Text>
-                    <Text style={styles.companyInfo}>
-                      {invoice.notes || ""}
-                    </Text>
-                  </View>
-
-                  {/* Totals Column */}
-                  <View style={[styles.totals, { flex: 1 }]}>
-                    <View style={styles.totalRow}>
-                      <Text style={styles.totalLabel}>Subtotal</Text>
-                      <Text style={styles.totalValue}>
-                        {formatCurrency(
-                          invoice.lineItems.reduce(
-                            (sum, item) =>
-                              sum + item.quantity * item.unitPriceTaxExcl,
-                            0,
-                          ),
-                          invoice.currency,
-                        )}
-                      </Text>
-                    </View>
-                    <View style={styles.totalRow}>
-                      <Text style={styles.totalLabel}>Tax</Text>
-                      <Text style={styles.totalValue}>
-                        {formatCurrency(
-                          invoice.lineItems.reduce(
-                            (sum, item) =>
-                              sum +
-                              item.quantity *
-                                (item.unitPriceTaxIncl - item.unitPriceTaxExcl),
-                            0,
-                          ),
-                          invoice.currency,
-                        )}
-                      </Text>
-                    </View>
-                    <View style={styles.totalRowBold}>
-                      <Text style={styles.totalLabelBold}>Total</Text>
-                      <Text style={styles.totalValueBold}>
-                        {formatCurrency(
-                          invoice.lineItems.reduce(
-                            (sum, item) =>
-                              sum + item.quantity * item.unitPriceTaxIncl,
-                            0,
-                          ),
-                          invoice.currency,
-                        )}
-                      </Text>
-                    </View>
-                  </View>
-                </View>
-              </>
-            )}
-          </View>
-          {/* Terms & Conditions and page number on every page */}
-          <View
-            style={{
-              marginLeft: 40,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              width: "90%",
-            }}
-          >
-            <View>
-              <Text style={styles.termsText}>
-                Please pay within 30 days of receiving this invoice.
+            <View style={{ flexGrow: 1, flexBasis: 0 }}>
+              <Text style={styles.metaLabel}>Invoice date</Text>
+              <Text style={styles.metaValue}>
+                {formatInvoiceDate(invoice.dateIssued)}
               </Text>
             </View>
-            <Text
-              style={{
-                fontSize: 10,
-                color: "#6B7280",
-                textAlign: "right",
-                flex: 1,
-              }}
-            >
-              {`${pageIndex + 1}/${totalPages}`}
-            </Text>
+            {deliveryDate ? (
+              <View style={{ flexGrow: 1, flexBasis: 0 }}>
+                <Text style={styles.metaLabel}>Delivery date</Text>
+                <Text style={styles.metaValue}>{deliveryDate}</Text>
+              </View>
+            ) : null}
+            {dueDate ? (
+              <View style={{ flexGrow: 1, flexBasis: 0 }}>
+                <Text style={styles.metaLabel}>Due date</Text>
+                <Text style={styles.metaValue}>{dueDate}</Text>
+              </View>
+            ) : null}
+            <View style={{ flexGrow: 1.2, flexBasis: 0 }}>
+              <Text style={styles.metaLabel}>
+                Invoice of {invoice.currency}
+              </Text>
+              <Text style={[styles.metaValue, { fontWeight: "bold" }]}>
+                {formatMoney(totals.total, invoice.currency)}
+              </Text>
+            </View>
           </View>
-        </Page>
-      ))}
+        </View>
+
+        {/* Issuer and payer */}
+        <View style={styles.parties} wrap={false}>
+          <PartySection title="Issuer" party={invoice.issuer} />
+          <PartySection title="Payer" party={invoice.payer} />
+        </View>
+
+        {/* Payment information */}
+        <View style={styles.paymentSection} wrap={false}>
+          <Text style={styles.sectionTitle}>Payment Information</Text>
+          {fiatMode ? (
+            <PaymentSectionFiat
+              paymentRouting={invoice.issuer.paymentRouting}
+            />
+          ) : (
+            <PaymentSectionCrypto
+              paymentRouting={invoice.issuer.paymentRouting}
+            />
+          )}
+        </View>
+
+        {/* Line items; the header row repeats on every page the table spans */}
+        <View style={styles.table}>
+          <View style={styles.tableHeader} fixed>
+            <Text style={styles.colDescription}>Description</Text>
+            <Text style={styles.colQuantity}>Qty</Text>
+            <Text style={styles.colUnitPrice}>Unit price</Text>
+            <Text style={styles.colTax}>Tax %</Text>
+            <Text style={styles.colTotal}>Total</Text>
+          </View>
+          {invoice.lineItems.map((item) => (
+            <InvoiceLineItem
+              key={item.id}
+              item={item}
+              currency={invoice.currency}
+            />
+          ))}
+        </View>
+
+        {/* Notes and totals */}
+        <View style={styles.summary} wrap={false}>
+          <View style={styles.notes}>
+            {invoice.notes ? (
+              <>
+                <Text style={[styles.sectionTitle, { marginBottom: 10 }]}>
+                  Notes
+                </Text>
+                <Text style={styles.notesText}>{invoice.notes}</Text>
+              </>
+            ) : null}
+          </View>
+          <View style={styles.totals}>
+            <View style={styles.totalRow}>
+              <Text style={styles.totalLabel}>Subtotal</Text>
+              <Text style={styles.totalValue}>
+                {formatCurrency(totals.subtotal, invoice.currency)}
+              </Text>
+            </View>
+            <View style={styles.totalRow}>
+              <Text style={styles.totalLabel}>Tax</Text>
+              <Text style={styles.totalValue}>
+                {formatCurrency(totals.tax, invoice.currency)}
+              </Text>
+            </View>
+            <View style={styles.totalRowBold}>
+              <Text style={styles.totalLabelBold}>Total</Text>
+              <Text style={styles.totalValueBold}>
+                {formatCurrency(totals.total, invoice.currency)}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* Footer: payment terms and page numbers on every page */}
+        <View style={styles.footer} fixed>
+          <Text style={styles.footerText}>
+            {dueDate ? `Please pay by ${dueDate}.` : ""}
+          </Text>
+          <Text
+            style={styles.pageNumber}
+            render={({ pageNumber, totalPages }) =>
+              `${pageNumber}/${totalPages}`
+            }
+          />
+        </View>
+      </Page>
     </Document>
   );
 };
 
-{
-  /* New component for fiat payment section */
-}
+/** A label and its value; nothing when the value is empty. */
+const InfoRow: React.FC<{
+  label: string;
+  value: Maybe<string> | undefined;
+}> = ({ label, value }) => {
+  if (!value) return null;
+  return (
+    <View style={styles.row}>
+      <Text style={styles.infoLabel}>{label}</Text>
+      <Text style={styles.infoValue} hyphenationCallback={noHyphenation}>
+        {value}
+      </Text>
+    </View>
+  );
+};
+
+/** Address lines under one "Address:" label. */
+const AddressRows: React.FC<{ lines: string[] }> = ({ lines }) => (
+  <>
+    {lines.map((line, index) => (
+      <InfoRow
+        key={`${index}-${line}`}
+        label={index === 0 ? "Address:" : ""}
+        value={line}
+      />
+    ))}
+  </>
+);
+
+const PartySection: React.FC<{ title: string; party: LegalEntity }> = ({
+  title,
+  party,
+}) => {
+  const address = party.address;
+  const addressLines = [
+    address?.streetAddress?.trim() ?? "",
+    address?.extendedAddress?.trim() ?? "",
+    joinParts([
+      address?.city,
+      address?.stateProvince,
+      getCountryName(address?.country || party.country),
+    ]),
+  ].filter(Boolean);
+  return (
+    <View style={styles.partyColumn}>
+      <Text style={styles.sectionTitle}>{title}</Text>
+      <InfoRow label="Name:" value={party.name} />
+      <InfoRow
+        label="Tax/Corp ID:"
+        value={party.id?.taxId || party.id?.corpRegId}
+      />
+      <AddressRows lines={addressLines} />
+      <InfoRow label="Postcode:" value={address?.postalCode} />
+      <InfoRow label="Email:" value={party.contactInfo?.email} />
+    </View>
+  );
+};
+
 const PaymentSectionFiat: React.FC<{
   paymentRouting: Maybe<PaymentRouting>;
 }> = ({ paymentRouting }) => {
-  if (!paymentRouting) return null;
-  console.log("paymentRouting", paymentRouting.bank);
+  const bank = paymentRouting?.bank;
+  if (!bank) return null;
+  const intermediary = bank.intermediaryBank;
+  const addressLines = [
+    bank.address.streetAddress?.trim() ?? "",
+    bank.address.extendedAddress?.trim() ?? "",
+    joinParts([
+      bank.address.city,
+      bank.address.stateProvince,
+      getCountryName(bank.address.country),
+    ]),
+  ].filter(Boolean);
   return (
-    <View style={[styles.gridContainer, { marginTop: 0, marginLeft: 0 }]}>
-      <View style={styles.gridColumn}>
-        <View style={styles.row}>
-          <Text style={styles.companyInfoLabel}>Bank Name:</Text>
-          <Text style={styles.companyInfo}>
-            {paymentRouting.bank?.name || ""}
-          </Text>
-        </View>
-        <View style={styles.row}>
-          <Text style={styles.companyInfoLabel}>Address:</Text>
-          <Text style={styles.companyInfo}>
-            {paymentRouting.bank?.address?.streetAddress || ""}
-          </Text>
-        </View>
-        {paymentRouting.bank?.address?.extendedAddress && (
-          <View style={styles.row}>
-            <Text style={styles.companyInfoLabel}></Text>
-            <Text style={styles.companyInfo}>
-              {paymentRouting.bank?.address?.extendedAddress}
-            </Text>
-          </View>
-        )}
-        <View style={styles.row}>
-          <Text style={styles.companyInfoLabel}></Text>
-          <Text style={styles.companyInfo}>
-            {paymentRouting.bank?.address?.city || ""},{" "}
-            {paymentRouting.bank?.address?.stateProvince || ""},{" "}
-            {getCountryName(paymentRouting.bank?.address?.country || "") || ""}
-          </Text>
-        </View>
-        <View style={styles.row}>
-          <Text style={styles.companyInfoLabel}>Postcode:</Text>
-          <Text style={styles.companyInfo}>
-            {paymentRouting.bank?.address?.postalCode || "00000"}
-          </Text>
-        </View>
+    <View style={styles.paymentColumns}>
+      <View style={styles.paymentColumn}>
+        <InfoRow label="Bank Name:" value={bank.name} />
+        <AddressRows lines={addressLines} />
+        <InfoRow label="Postcode:" value={bank.address.postalCode} />
       </View>
-      <View style={[styles.gridColumn, { paddingLeft: 12 }]}>
-        <View style={styles.row}>
-          <Text style={styles.companyInfoLabel}>Beneficiary:</Text>
-          <Text style={styles.companyInfo}>
-            {paymentRouting.bank?.beneficiary || ""}
-          </Text>
-        </View>
-        <View style={styles.row}>
-          <Text style={styles.companyInfoLabel}>Acct No:</Text>
-          <Text style={styles.companyInfo}>
-            {paymentRouting.bank?.accountNum || ""}
-          </Text>
-        </View>
-        {paymentRouting.bank?.ABA && (
-          <View style={styles.row}>
-            <Text style={styles.companyInfoLabel}>ABA/ACH:</Text>
-            <Text style={styles.companyInfo}>{paymentRouting.bank?.ABA}</Text>
-          </View>
-        )}
-        <View style={styles.row}>
-          <Text style={styles.companyInfoLabel}>BIC/SWIFT:</Text>
-          <Text style={styles.companyInfo}>
-            {paymentRouting.bank?.BIC || paymentRouting.bank?.SWIFT || ""}
-          </Text>
-        </View>
-        <View style={styles.row}>
-          <Text style={styles.companyInfoLabel}>Acct Type:</Text>
-          <Text style={styles.companyInfo}>
-            {paymentRouting.bank?.accountType || ""}
-          </Text>
-        </View>
-        {paymentRouting.bank?.intermediaryBank?.accountNum && (
+      <View style={styles.paymentColumn}>
+        <InfoRow label="Beneficiary:" value={bank.beneficiary} />
+        <InfoRow label="Acct No:" value={bank.accountNum} />
+        <InfoRow label="ABA/ACH:" value={bank.ABA} />
+        <InfoRow label="BIC/SWIFT:" value={bank.BIC || bank.SWIFT} />
+        <InfoRow label="Acct Type:" value={bank.accountType} />
+        <InfoRow label="Memo:" value={bank.memo} />
+        {intermediary?.accountNum ? (
           <>
-            <View style={styles.row}>
-              <Text style={styles.companyInfoLabel}>Intermediary Bank:</Text>
-              <Text style={styles.companyInfo}>
-                {paymentRouting.bank?.intermediaryBank?.name}
-              </Text>
-            </View>
-            {paymentRouting.bank?.intermediaryBank?.accountNum && (
-              <View style={styles.row}>
-                <Text style={styles.companyInfoLabel}>Intermediary Acct:</Text>
-                <Text style={styles.companyInfo}>
-                  {paymentRouting.bank?.intermediaryBank?.accountNum}
-                </Text>
-              </View>
-            )}
-            {paymentRouting.bank?.intermediaryBank?.accountType && (
-              <View style={styles.row}>
-                <Text style={styles.companyInfoLabel}>Intermediary Type:</Text>
-                <Text style={styles.companyInfo}>
-                  {paymentRouting.bank?.intermediaryBank?.accountType}
-                </Text>
-              </View>
-            )}
-            {paymentRouting.bank?.intermediaryBank?.beneficiary && (
-              <View style={styles.row}>
-                <Text style={styles.companyInfoLabel}>
-                  Intermediary Beneficiary:
-                </Text>
-                <Text style={styles.companyInfo}>
-                  {paymentRouting.bank?.intermediaryBank?.beneficiary}
-                </Text>
-              </View>
-            )}
-            {paymentRouting.bank?.intermediaryBank?.ABA && (
-              <View style={styles.row}>
-                <Text style={styles.companyInfoLabel}>Intermediary ABA:</Text>
-                <Text style={styles.companyInfo}>
-                  {paymentRouting.bank?.intermediaryBank?.ABA}
-                </Text>
-              </View>
-            )}
-            {(paymentRouting.bank?.intermediaryBank?.BIC ||
-              paymentRouting.bank?.intermediaryBank?.SWIFT) && (
-              <View style={styles.row}>
-                <Text style={styles.companyInfoLabel}>
-                  Intermediary BIC/SWIFT:
-                </Text>
-                <Text style={styles.companyInfo}>
-                  {paymentRouting.bank?.intermediaryBank?.BIC ||
-                    paymentRouting.bank?.intermediaryBank?.SWIFT}
-                </Text>
-              </View>
-            )}
-            {paymentRouting.bank?.intermediaryBank?.address?.streetAddress && (
-              <View style={styles.row}>
-                <Text style={styles.companyInfoLabel}>
-                  Intermediary Address:
-                </Text>
-                <Text style={styles.companyInfo}>
-                  {
-                    paymentRouting.bank?.intermediaryBank?.address
-                      ?.streetAddress
-                  }
-                  {paymentRouting.bank?.intermediaryBank?.address
-                    ?.extendedAddress &&
-                    `, ${paymentRouting.bank?.intermediaryBank?.address?.extendedAddress}`}
-                </Text>
-              </View>
-            )}
-            {(paymentRouting.bank?.intermediaryBank?.address?.city ||
-              paymentRouting.bank?.intermediaryBank?.address?.stateProvince ||
-              paymentRouting.bank?.intermediaryBank?.address?.postalCode) && (
-              <View style={styles.row}>
-                <Text style={styles.companyInfoLabel}>
-                  Intermediary Location:
-                </Text>
-                <Text style={styles.companyInfo}>
-                  {[
-                    paymentRouting.bank?.intermediaryBank?.address?.city,
-                    paymentRouting.bank?.intermediaryBank?.address
-                      ?.stateProvince,
-                    paymentRouting.bank?.intermediaryBank?.address?.postalCode,
-                  ]
-                    .filter(Boolean)
-                    .join(", ")}
-                </Text>
-              </View>
-            )}
-            {paymentRouting.bank?.intermediaryBank?.address?.country && (
-              <View style={styles.row}>
-                <Text style={styles.companyInfoLabel}>
-                  Intermediary Country:
-                </Text>
-                <Text style={styles.companyInfo}>
-                  {paymentRouting.bank?.intermediaryBank?.address?.country}
-                </Text>
-              </View>
-            )}
-            {paymentRouting.bank?.intermediaryBank?.memo && (
-              <View style={styles.row}>
-                <Text style={styles.companyInfoLabel}>Intermediary Memo:</Text>
-                <Text style={styles.companyInfo}>
-                  {paymentRouting.bank?.intermediaryBank?.memo}
-                </Text>
-              </View>
-            )}
+            <InfoRow label="Intermediary Bank:" value={intermediary.name} />
+            <InfoRow
+              label="Intermediary Acct:"
+              value={intermediary.accountNum}
+            />
+            <InfoRow
+              label="Intermediary Type:"
+              value={intermediary.accountType}
+            />
+            <InfoRow
+              label="Intermediary Beneficiary:"
+              value={intermediary.beneficiary}
+            />
+            <InfoRow label="Intermediary ABA:" value={intermediary.ABA} />
+            <InfoRow
+              label="Intermediary BIC/SWIFT:"
+              value={intermediary.BIC || intermediary.SWIFT}
+            />
+            <InfoRow
+              label="Intermediary Address:"
+              value={joinParts([
+                intermediary.address.streetAddress,
+                intermediary.address.extendedAddress,
+              ])}
+            />
+            <InfoRow
+              label="Intermediary Location:"
+              value={joinParts([
+                intermediary.address.city,
+                intermediary.address.stateProvince,
+                intermediary.address.postalCode,
+              ])}
+            />
+            <InfoRow
+              label="Intermediary Country:"
+              value={getCountryName(intermediary.address.country)}
+            />
+            <InfoRow label="Intermediary Memo:" value={intermediary.memo} />
           </>
-        )}
+        ) : null}
       </View>
     </View>
   );
 };
 
-{
-  /* New component for crypto payment section */
-}
 const PaymentSectionCrypto: React.FC<{
   paymentRouting: Maybe<PaymentRouting>;
 }> = ({ paymentRouting }) => {
-  if (!paymentRouting) return null;
+  const wallet = paymentRouting?.wallet;
+  if (!wallet) return null;
   return (
-    <View style={styles.row}>
-      <View style={styles.gridColumn}>
-        <View style={styles.row}>
-          <Text style={styles.companyInfoLabel}>Chain:</Text>
-          <Text style={styles.companyInfo}>
-            {paymentRouting.wallet?.chainName || ""}
-          </Text>
-        </View>
-        <View style={styles.row}>
-          <Text style={styles.companyInfoLabel}>Address:</Text>
-          <Text style={styles.companyInfo}>
-            {paymentRouting.wallet?.address || ""}
-          </Text>
-        </View>
-      </View>
+    <View>
+      <InfoRow label="Chain:" value={wallet.chainName} />
+      <InfoRow label="Address:" value={wallet.address} />
     </View>
   );
 };
 
-{
-  /* New component for line items */
-}
+/** One table row; never split across pages. */
 const InvoiceLineItem: React.FC<{
   item: InvoiceLineItemType;
   currency: string;
 }> = ({ item, currency }) => (
-  <View style={styles.tableRow}>
-    <View style={styles.tableCol40}>
-      <Text style={styles.itemName} hyphenationCallback={(word) => [word]}>
+  <View style={styles.tableRow} wrap={false}>
+    <View style={styles.colDescription}>
+      <Text style={styles.itemDescription} hyphenationCallback={noHyphenation}>
         {item.description}
       </Text>
     </View>
-    <Text style={styles.tableCol15}>{item.quantity.toFixed(2)}</Text>
-    <Text style={styles.tableCol18}>
-      {formatCurrency(item.unitPriceTaxExcl, currency)}
+    <Text style={styles.colQuantity}>{formatQuantity(item.quantity)}</Text>
+    <Text style={styles.colUnitPrice}>
+      {formatUnitPrice(item.unitPriceTaxExcl, currency)}
     </Text>
-    <Text style={styles.tableCol12}>
-      {formatNumber(item.unitPriceTaxIncl - item.unitPriceTaxExcl)}
-    </Text>
-    <Text style={styles.tableCol18}>
+    <Text style={styles.colTax}>{`${formatDecimal(item.taxPercent, 2)}%`}</Text>
+    <Text style={styles.colTotal}>
       {formatCurrency(item.quantity * item.unitPriceTaxIncl, currency)}
     </Text>
   </View>

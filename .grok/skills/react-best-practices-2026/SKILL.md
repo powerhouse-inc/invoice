@@ -10,6 +10,7 @@ description: >
 # React Best Practices 2026 (React 19 + Project Constraints)
 
 ## Core Versions (from package.json - DO NOT DEVIATE)
+
 - react: 19.2.6 (exact in devDeps)
 - react-dom: 19.2.6
 - @types/react: ^19.2.3
@@ -19,6 +20,7 @@ description: >
 - Use ONLY patterns compatible with these + project's tsconfig ("module": "nodenext", "jsx": "react-jsx")
 
 ## Mandatory Project Rules (from CLAUDE.md / AGENTS.md)
+
 - Relative imports MUST use `.js` extension even for `.ts`/`.tsx` sources (nodenext requirement).
 - ALWAYS import document-model symbols from the TOP-LEVEL BARREL: `from "document-models/invoice"` (never deep `/v1/hooks.js` or `gen/`).
 - Use `actions.xxx(...)` from the barrel.
@@ -30,6 +32,7 @@ description: >
 - For editors: separate business logic (hooks, calculations, dispatches) from presentation.
 
 ## React 19 (2026) Best Practices
+
 1. **Hooks First for Logic Extraction** (aligns with refactoring plan)
    - Extract ALL complex logic, calculations, side-effect orchestration, validation, derived state into custom hooks (`useInvoiceTotals`, `useLineItemEditor`, `useStatusWorkflow`, `useValidation`).
    - Hooks should return stable values; use `useMemo`/`useCallback` sparingly and only for expensive work or stable callbacks passed to children.
@@ -85,6 +88,7 @@ description: >
     - Prefer scenario tests for flows (add item, change status, ingest).
 
 ## Anti-Patterns (NEVER)
+
 - Do not put 1000+ line components with mixed concerns.
 - Do not duplicate date/number/format/calc logic.
 - Do not drill 10+ validation props — use objects or context/hooks.
@@ -95,7 +99,9 @@ description: >
 - No direct state mutation outside of Mutative in model reducers.
 
 ## Refactoring This Codebase
+
 When editing invoice-editor or similar:
+
 - Follow the approved plan: utils consolidation → custom hooks → decomposition → validation cleanup → line items logic.
 - After every significant change: run `npm run tsc && npm run lint:fix`.
 - Always import using project conventions.

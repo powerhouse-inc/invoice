@@ -1,13 +1,15 @@
 import type {
+  Bank,
   EditIssuerBankInput,
   EditIssuerInput,
   EditIssuerWalletInput,
   EditPayerBankInput,
   EditPayerInput,
   EditPayerWalletInput,
+  InvoiceWallet,
   LegalEntity,
 } from "document-models/invoice";
-import React, { type ComponentPropsWithRef, useState } from "react";
+import React, { type ComponentPropsWithRef, useMemo } from "react";
 import { twMerge } from "tailwind-merge";
 import { LegalEntityWalletSection } from "./walletSection.js";
 import { LegalEntityBankSection } from "./bankSection.js";
@@ -16,6 +18,7 @@ import { getCountryCodeFromName } from "../utils/utils.js";
 import type { ValidationResult } from "../validation/validationManager.js";
 import { Select, TextInput } from "@powerhousedao/document-engineering/ui";
 import { focusNextOnEnter, toInputWarnings } from "../utils/inputHelpers.js";
+import { useStoredFieldsDraft } from "./useStoredFieldsDraft.js";
 
 export type EditLegalEntityWalletInput =
   | EditIssuerWalletInput
@@ -97,7 +100,6 @@ export type LegalEntityMainSectionProps = Omit<
   readonly value: EditLegalEntityInput;
   readonly onChange: (value: EditLegalEntityInput) => void;
   readonly mainCountryValidation?: ValidationResult | null;
-  readonly bankCountryValidation?: ValidationResult | null;
   readonly streetaddressvalidation?: ValidationResult | null;
   readonly cityvalidation?: ValidationResult | null;
   readonly postalcodevalidation?: ValidationResult | null;
@@ -109,7 +111,6 @@ export const LegalEntityMainSection = (props: LegalEntityMainSectionProps) => {
     value,
     onChange,
     mainCountryValidation,
-    bankCountryValidation,
     streetaddressvalidation,
     cityvalidation,
     postalcodevalidation,
@@ -117,18 +118,10 @@ export const LegalEntityMainSection = (props: LegalEntityMainSectionProps) => {
     ...divProps
   } = props;
 
-  // Local editable copy so fields are typeable. `value` is rebuilt into a NEW
-  // object every render (flattenLegalEntityToEditInput), so we can't sync on its
-  // identity — re-seed only when the CONTENT changes (external updates such as a
-  // PDF import) via a signature. This preserves in-progress typing; the reducer
-  // dispatch still happens on blur, per project rules.
-  const [local, setLocal] = useState<EditLegalEntityInput>(value);
-  const valueSig = JSON.stringify(value);
-  const [lastSig, setLastSig] = useState(valueSig);
-  if (valueSig !== lastSig) {
-    setLastSig(valueSig);
-    setLocal(value);
-  }
+  // Local editable copy so fields are typeable; the reducer dispatch happens
+  // on blur. A stored change (another field's dispatch, a PDF import) only
+  // overwrites the fields it changed, so unblurred typing elsewhere survives.
+  const [local, setLocal] = useStoredFieldsDraft<EditLegalEntityInput>(value);
 
   const handleBlur =
     (field: keyof EditLegalEntityInput) =>
@@ -156,7 +149,7 @@ export const LegalEntityMainSection = (props: LegalEntityMainSectionProps) => {
     <div
       {...divProps}
       className={twMerge(
-        "rounded-lg border border-border bg-card p-6 mb-2",
+        "rounded-lg border border-border bg-card p-4 sm:p-6 mb-2",
         props.className,
       )}
     >
@@ -210,7 +203,7 @@ export const LegalEntityMainSection = (props: LegalEntityMainSectionProps) => {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <TextInput
                 value={local.city ?? ""}
@@ -255,7 +248,7 @@ export const LegalEntityMainSection = (props: LegalEntityMainSectionProps) => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <TextInput
                 value={local.postalCode ?? ""}
@@ -287,7 +280,7 @@ export const LegalEntityMainSection = (props: LegalEntityMainSectionProps) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <TextInput
               value={local.email ?? ""}
@@ -342,6 +335,15 @@ type LegalEntityFormProps = {
   readonly accountNumbervalidation?: ValidationResult | null;
 };
 
+// Stable fallbacks, so a missing bank or wallet is the same object every render.
+const EMPTY_BANK: Partial<Bank> = {};
+const EMPTY_WALLET: InvoiceWallet = {
+  address: null,
+  chainId: null,
+  chainName: null,
+  rpc: null,
+};
+
 // Helper to flatten LegalEntity to EditLegalEntityInput
 function flattenLegalEntityToEditInput(
   legalEntity: LegalEntity,
@@ -370,7 +372,6 @@ export function LegalEntityForm({
   bankDisabled,
   walletDisabled,
   currency,
-  status,
   walletvalidation,
   chainvalidation,
   mainCountryValidation,
@@ -385,6 +386,11 @@ export function LegalEntityForm({
   routingNumbervalidation,
   accountNumbervalidation,
 }: LegalEntityFormProps) {
+  const mainValue = useMemo(
+    () => flattenLegalEntityToEditInput(legalEntity),
+    [legalEntity],
+  );
+
   // Handler for main info section
   const handleChangeInfo = (update: Partial<EditLegalEntityInput>) => {
     if (!onChangeInfo) return;
@@ -396,7 +402,7 @@ export function LegalEntityForm({
       {!basicInfoDisabled && !!onChangeInfo && (
         <LegalEntityMainSection
           onChange={handleChangeInfo}
-          value={flattenLegalEntityToEditInput(legalEntity)}
+          value={mainValue}
           mainCountryValidation={mainCountryValidation}
           streetaddressvalidation={streetaddressvalidation}
           cityvalidation={cityvalidation}
@@ -407,7 +413,7 @@ export function LegalEntityForm({
       {!walletDisabled && !!onChangeWallet && (
         <LegalEntityWalletSection
           onChange={onChangeWallet}
-          value={legalEntity.paymentRouting?.wallet || {}}
+          value={legalEntity.paymentRouting?.wallet ?? EMPTY_WALLET}
           walletvalidation={walletvalidation}
           chainvalidation={chainvalidation}
         />
@@ -416,7 +422,7 @@ export function LegalEntityForm({
         <LegalEntityBankSection
           onChange={onChangeBank}
           currency={currency}
-          value={legalEntity.paymentRouting?.bank || {}}
+          value={legalEntity.paymentRouting?.bank ?? EMPTY_BANK}
           countryvalidation={bankCountryValidation}
           ibanvalidation={ibanvalidation}
           bicvalidation={bicvalidation}

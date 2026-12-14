@@ -1,5 +1,8 @@
 import { useCallback, useEffect } from "react";
-import { UploadStatus, useAttachmentUpload } from "@powerhousedao/reactor-browser";
+import {
+  useAttachmentUpload,
+  type AttachmentUploadStage,
+} from "@powerhousedao/reactor-browser";
 import { ensureAttachmentService } from "../../shared/attachments.js";
 
 /**
@@ -30,9 +33,9 @@ export interface UseFileUploadResult {
     file: File,
     onRef?: (ref: AttachmentRef) => void,
   ) => Promise<AttachmentRef>;
-  /** Coarse upload lifecycle: `None | Hashing | Uploading | Done | Error`. */
-  status: UploadStatus;
-  /** Coarse progress — `0` before/while uploading, `1` on completion. */
+  /** Upload lifecycle: `idle | hashing | reserving | uploading | done | error`. */
+  stage: AttachmentUploadStage;
+  /** Byte-level progress, 0-100 (`0` while the total is unknown). */
   progress: number;
   /** The last upload error, or `undefined`. */
   error: Error | undefined;
@@ -64,7 +67,7 @@ export interface UseFileUploadResult {
  * ```
  *
  * Each hook instance tracks a single upload at a time (one shared
- * status/progress). For concurrent uploads (e.g. several line-item receipts at
+ * stage/progress). For concurrent uploads (e.g. several line-item receipts at
  * once) call the hook per slot, or upload sequentially.
  */
 export function useFileUpload(): UseFileUploadResult {
@@ -83,7 +86,7 @@ export function useFileUpload(): UseFileUploadResult {
     ensureAttachmentService();
   }, []);
 
-  const { preprocess, upload, status, progress, error } = useAttachmentUpload();
+  const { preprocess, upload, stage, progress, error } = useAttachmentUpload();
 
   const uploadFile = useCallback(
     async (
@@ -103,10 +106,10 @@ export function useFileUpload(): UseFileUploadResult {
 
   return {
     uploadFile,
-    status,
-    progress,
+    stage,
+    progress: progress.percent,
     error,
     isUploading:
-      status === UploadStatus.Hashing || status === UploadStatus.Uploading,
+      stage === "hashing" || stage === "reserving" || stage === "uploading",
   };
 }

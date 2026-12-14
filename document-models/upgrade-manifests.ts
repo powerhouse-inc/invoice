@@ -3,8 +3,8 @@
  * This file is auto-generated and updated by codegen
  */
 import type { UpgradeManifest } from "document-model";
-import { invoiceUpgradeManifest } from "document-models/invoice/upgrades";
+import * as codeFirstSource0 from "./invoice/index.js";
 
 export const upgradeManifests: UpgradeManifest<readonly number[]>[] = [
-  invoiceUpgradeManifest,
+  codeFirstSource0.invoiceUpgradeManifest,
 ];

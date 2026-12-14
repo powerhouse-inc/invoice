@@ -1,4 +1,10 @@
 import countries from "world-countries";
+import {
+  type InvoiceLineItem,
+  type InvoiceState,
+  sumLineTotals,
+} from "document-models/invoice";
+
 type Country = {
   name: {
     common: string;
@@ -35,10 +41,12 @@ export const getCountryCodeFromName = (
     return specialCases[lowerCountryName];
   }
 
-  // Check if input is already a valid country code (2-letter code)
-  if (countryName.length === 2 && /^[A-Z]{2}$/.test(countryName)) {
-    const isValidCode = countriesArray.some((c) => c.cca2 === countryName);
-    if (isValidCode) return countryName;
+  // Check if input is already a valid country code (2-letter code), in any
+  // case and with surrounding spaces: "us" and " de " are codes, not the start
+  // of "Australia" or "Austria" for the substring match below.
+  const code = countryName.trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(code) && countriesArray.some((c) => c.cca2 === code)) {
+    return code;
   }
 
   // Try exact match first (case-insensitive)
@@ -120,13 +128,17 @@ export function mapChainNameToConfig(
 
   const normalizedChainName = chainName.toLowerCase().trim();
 
+  // Looked up by arbitrary names, so a lookup can miss.
+  const configs: Partial<Record<string, ChainConfig>> = CHAIN_CONFIGS;
+
   // Direct lookup
-  if (CHAIN_CONFIGS[normalizedChainName]) {
-    return CHAIN_CONFIGS[normalizedChainName];
+  const directConfig = configs[normalizedChainName];
+  if (directConfig) {
+    return directConfig;
   }
 
   // Handle alternative names and variations
-  const chainAliases: Record<string, string> = {
+  const chainAliases: Partial<Record<string, string>> = {
     eth: "ethereum",
     mainnet: "ethereum",
     arb: "arbitrum one",
@@ -135,8 +147,9 @@ export function mapChainNameToConfig(
   };
 
   const aliasedName = chainAliases[normalizedChainName];
-  if (aliasedName && CHAIN_CONFIGS[aliasedName]) {
-    return CHAIN_CONFIGS[aliasedName];
+  const aliasedConfig = aliasedName ? configs[aliasedName] : undefined;
+  if (aliasedConfig) {
+    return aliasedConfig;
   }
 
   // If no match found, return default (Ethereum)
@@ -152,18 +165,6 @@ export function mapChainNameToConfig(
  */
 export function getAllChainConfigs(): ChainConfig[] {
   return Object.values(CHAIN_CONFIGS);
-}
-
-/**
- * Get chain configuration by chainId
- * @param chainId - The numeric chain ID as string
- * @returns ChainConfig if found, null otherwise
- */
-export function getChainConfigByChainId(chainId: string): ChainConfig | null {
-  return (
-    Object.values(CHAIN_CONFIGS).find((config) => config.chainId === chainId) ||
-    null
-  );
 }
 
 // ============================================
@@ -226,57 +227,58 @@ export function dateToDatetime(
   return `${dateStr}T00:00:00.000Z`;
 }
 
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The `YYYY-MM-DD` date in `text` when it is a complete, real calendar date
+ * (a time part is ignored), otherwise `null`. `"2026-02-30"` and `"202"` are
+ * both `null`.
+ */
+export function toCompleteDate(text: string | null | undefined): string | null {
+  const date = (text ?? "").trim().split("T")[0];
+  if (!DATE_ONLY.test(date)) return null;
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString().startsWith(date) ? date : null;
+}
+
 /**
  * Converts an ISO datetime string to date-only string (YYYY-MM-DD) for DatePicker / display.
  */
-export function datetimeToDate(
-  datetimeStr: string | null | undefined,
-): string {
+export function datetimeToDate(datetimeStr: string | null | undefined): string {
   if (!datetimeStr || datetimeStr.trim() === "") return "";
   // Extract date part from datetime string
   return datetimeStr.split("T")[0];
 }
 
-import type { InvoiceLineItem } from "document-models/invoice";
-
+/** The totals of the line item being edited, as the reducer will price it. */
 export interface EditingItemOverlay {
   id: string;
-  quantity: number;
-  unitPriceTaxExcl: number;
-  unitPriceTaxIncl: number;
+  totalPriceTaxExcl: number;
+  totalPriceTaxIncl: number;
 }
 
 /**
- * Computes line items total, optionally overriding the contribution of a currently edited item.
- * Pure function - easy to test and reuse.
+ * The invoice totals to show: the stored ones, or, while a line item is being
+ * edited, the sums of the line totals with that line's previewed totals, summed
+ * the way the reducer sums them.
  */
-export function calculateLineItemsTotal(
-  lineItems: InvoiceLineItem[] | undefined,
+export function previewInvoiceTotals(
+  invoice: Pick<
+    InvoiceState,
+    "lineItems" | "totalPriceTaxExcl" | "totalPriceTaxIncl"
+  >,
   editing: EditingItemOverlay | null,
-  useTaxIncl: boolean,
-): number {
-  if (!lineItems || lineItems.length === 0) return 0;
-
-  let total = lineItems.reduce((sum: number, item: InvoiceLineItem) => {
-    const price = useTaxIncl ? item.unitPriceTaxIncl : item.unitPriceTaxExcl;
-    return sum + (item.quantity || 0) * price;
-  }, 0);
-
-  if (editing) {
-    const original = lineItems.find((item) => item.id === editing.id);
-    if (original) {
-      const origPrice = useTaxIncl
-        ? original.unitPriceTaxIncl
-        : original.unitPriceTaxExcl;
-      const editPrice = useTaxIncl
-        ? editing.unitPriceTaxIncl
-        : editing.unitPriceTaxExcl;
-      total =
-        total -
-        (original.quantity || 0) * origPrice +
-        editing.quantity * editPrice;
-    }
+): { totalPriceTaxExcl: number; totalPriceTaxIncl: number } {
+  if (!editing) {
+    return {
+      totalPriceTaxExcl: invoice.totalPriceTaxExcl,
+      totalPriceTaxIncl: invoice.totalPriceTaxIncl,
+    };
   }
-
-  return total;
+  return sumLineTotals(
+    invoice.lineItems.map((line: InvoiceLineItem) =>
+      line.id === editing.id ? editing : line,
+    ),
+  );
 }

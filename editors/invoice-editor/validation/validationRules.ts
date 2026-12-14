@@ -1,5 +1,11 @@
 import type { ValidationRule } from "./validationManager.js";
 
+/** The rules check an invoice before it is issued from DRAFT. */
+const ISSUE_TRANSITION: ValidationRule["appliesTo"]["statusTransitions"] = {
+  from: ["DRAFT"],
+  to: ["ISSUED"],
+};
+
 // Helper function to validate Ethereum address
 function isValidEthereumAddress(address: string): boolean {
   const ethereumAddressRegex = /^0x[a-fA-F0-9]{40}$/;
@@ -45,10 +51,7 @@ export const invoiceNumberRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["ALL"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -78,10 +81,7 @@ export const ethereumAddressRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USDS", "DAI", "USDC"], // Only apply for crypto currencies
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -104,10 +104,7 @@ export const walletChainRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USDS", "DAI", "USDC"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -129,10 +126,7 @@ export const currencyRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["ALL"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -154,10 +148,7 @@ export const mainCountryRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USD", "EUR", "GBP", "JPY", "CNY", "CHF"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -179,10 +170,7 @@ export const bankCountryRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USD", "EUR", "GBP", "JPY", "CNY", "CHF"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -212,10 +200,7 @@ export const accountIbanRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["EUR", "GBP", "DKK"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -246,10 +231,7 @@ export const accountNumberRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USD", "JPY", "CNY", "CHF"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -281,10 +263,7 @@ export const bicNumberRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["EUR", "GBP", "USD"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -306,10 +285,7 @@ export const bankNameRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USD", "EUR", "GBP", "JPY", "CNY", "CHF"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -331,10 +307,7 @@ export const issuerStreetAddressRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USD", "EUR", "GBP", "JPY", "CNY", "CHF"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -356,10 +329,7 @@ export const issuerCityRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USD", "EUR", "GBP", "JPY", "CNY", "CHF"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -381,10 +351,7 @@ export const issuerPostalCodeRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USD", "EUR", "GBP", "JPY", "CNY", "CHF"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -413,10 +380,7 @@ export const payerEmailRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USD", "EUR", "GBP", "JPY", "CNY", "CHF"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -438,10 +402,7 @@ export const lineItemRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USD", "EUR", "GBP", "JPY", "CNY", "CHF"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };
 
@@ -477,9 +438,6 @@ export const routingNumberRule: ValidationRule = {
   },
   appliesTo: {
     currencies: ["USD"],
-    statusTransitions: {
-      from: ["DRAFT"],
-      to: ["ISSUED"],
-    },
+    statusTransitions: ISSUE_TRANSITION,
   },
 };

@@ -1,10 +1,28 @@
-import { type ComponentProps, useEffect, useState } from "react";
+import { type ComponentProps, useMemo } from "react";
 import { twMerge } from "tailwind-merge";
 import type { EditLegalEntityWalletInput } from "./legalEntity.js";
 import type { ValidationResult } from "../validation/validationManager.js";
 import { Select, TextInput } from "@powerhousedao/document-engineering/ui";
 import { getAllChainConfigs } from "../utils/utils.js";
 import { focusNextOnEnter, toInputWarnings } from "../utils/inputHelpers.js";
+import { useStoredFieldsDraft } from "./useStoredFieldsDraft.js";
+
+/** The wallet as the form edits it: one string per input. */
+type WalletFormState = {
+  address: string;
+  chainId: string;
+  chainName: string;
+};
+
+const CHAIN_PRESETS = getAllChainConfigs().map((config) => ({
+  chainName: config.chainName,
+  chainId: config.chainId,
+}));
+
+const CHAIN_OPTIONS = CHAIN_PRESETS.map((preset) => ({
+  label: preset.chainName,
+  value: preset.chainId,
+}));
 
 export type LegalEntityWalletSectionProps = Omit<
   ComponentProps<"div">,
@@ -19,21 +37,22 @@ export type LegalEntityWalletSectionProps = Omit<
 export const LegalEntityWalletSection = (
   props: LegalEntityWalletSectionProps,
 ) => {
-  const {
-    value,
-    onChange,
-    walletvalidation,
-    chainvalidation,
-    ...divProps
-  } = props;
-  const [localState, setLocalState] = useState(value);
-
-  useEffect(() => {
-    setLocalState(value);
-  }, [value]);
+  const { value, onChange, walletvalidation, chainvalidation, ...divProps } =
+    props;
+  const stored = useMemo<WalletFormState>(
+    () => ({
+      address: value.address ?? "",
+      chainId: value.chainId ?? "",
+      chainName: value.chainName ?? "",
+    }),
+    [value.address, value.chainId, value.chainName],
+  );
+  // A stored change overwrites only the fields it changed, so an address
+  // typed but not yet blurred survives a chain change landing.
+  const [localState, setLocalState] = useStoredFieldsDraft(stored);
 
   const handleInputChange = (
-    field: keyof EditLegalEntityWalletInput,
+    field: keyof WalletFormState,
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
     setLocalState((prev) => ({
@@ -43,29 +62,16 @@ export const LegalEntityWalletSection = (
   };
 
   const handleBlur = (
-    field: keyof EditLegalEntityWalletInput,
+    field: keyof WalletFormState,
     event: React.FocusEvent<HTMLInputElement>,
   ) => {
     const newValue = event.target.value;
-    onChange({
-      // ...localState,
-      [field]: newValue,
-    });
+    if (newValue === stored[field]) return;
+    onChange({ [field]: newValue });
   };
 
-  const CHAIN_PRESETS = getAllChainConfigs().map((config) => ({
-    chainName: config.chainName,
-    chainId: config.chainId,
-  }));
-
-  // Map CHAIN_PRESETS to Select options
-  const chainOptions = CHAIN_PRESETS.map((preset) => ({
-    label: preset.chainName,
-    value: preset.chainId,
-  }));
-
   // Find the selected option by chainId
-  const selectedChain = chainOptions.find(
+  const selectedChain = CHAIN_OPTIONS.find(
     (opt) => opt.value === localState.chainId,
   )?.value;
 
@@ -79,7 +85,6 @@ export const LegalEntityWalletSection = (
         chainName: preset.chainName,
       }));
       onChange({
-        ...localState,
         chainId: preset.chainId,
         chainName: preset.chainName,
       });
@@ -90,18 +95,18 @@ export const LegalEntityWalletSection = (
     <div
       {...divProps}
       className={twMerge(
-        "rounded-lg border border-border bg-card p-6",
+        "rounded-lg border border-border bg-card p-4 sm:p-6",
         props.className,
       )}
     >
-      <div className="grid grid-cols-2 gap-4 items-center">
+      <div className="grid grid-cols-1 gap-4 items-center sm:grid-cols-2">
         <h3 className="mb-4 text-lg font-semibold text-foreground">
           Wallet Information
         </h3>
         <div>
           <Select
             style={{ width: "100%" }}
-            options={chainOptions}
+            options={CHAIN_OPTIONS}
             value={selectedChain || ""}
             onChange={handleChainChange}
             placeholder="Select Chain"
@@ -118,7 +123,7 @@ export const LegalEntityWalletSection = (
       <div className="space-y-6">
         <div className="space-y-4">
           <TextInput
-            value={localState.address ?? ""}
+            value={localState.address}
             label="Wallet Address"
             placeholder="0x..."
             onBlur={(e) => handleBlur("address", e)}

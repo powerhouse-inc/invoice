@@ -34,7 +34,7 @@ on:
 
 env:
   NODE_VERSION: "24"
-  PNPM_VERSION: "10"
+  BUN_VERSION: "1.4.5"
   DOCKER_REGISTRY: cr.vetra.io
   GHCR_REGISTRY: ghcr.io
 
@@ -52,6 +52,9 @@ jobs:
       project_name: ${{ steps.params.outputs.project_name }}
       dry_run: ${{ steps.params.outputs.dry_run }}
       skip_docker: ${{ steps.params.outputs.skip_docker }}
+      # Secrets cannot be read in an if condition, so the jobs that need them read these.
+      npm_token_set: ${{ steps.params.outputs.npm_token_set }}
+      docker_credentials_set: ${{ steps.params.outputs.docker_credentials_set }}
     steps:
       - name: Determine parameters
         id: params
@@ -87,12 +90,26 @@ jobs:
             PROJECT_NAME="${GITHUB_REPOSITORY#*/}"
           fi
 
+          # Which optional secrets are configured; an if condition cannot read secrets
+          if [ -n "${{ secrets.NPM_ACCESS_TOKEN }}" ]; then
+            NPM_TOKEN_SET="true"
+          else
+            NPM_TOKEN_SET="false"
+          fi
+          if [ -n "${{ secrets.DOCKER_USERNAME }}" ] && [ -n "${{ secrets.DOCKER_PASSWORD }}" ]; then
+            DOCKER_CREDENTIALS_SET="true"
+          else
+            DOCKER_CREDENTIALS_SET="false"
+          fi
+
           echo "channel=$CHANNEL" >> $GITHUB_OUTPUT
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "branch=$BRANCH" >> $GITHUB_OUTPUT
           echo "project_name=$PROJECT_NAME" >> $GITHUB_OUTPUT
           echo "dry_run=$DRY_RUN" >> $GITHUB_OUTPUT
           echo "skip_docker=$SKIP_DOCKER" >> $GITHUB_OUTPUT
+          echo "npm_token_set=$NPM_TOKEN_SET" >> $GITHUB_OUTPUT
+          echo "docker_credentials_set=$DOCKER_CREDENTIALS_SET" >> $GITHUB_OUTPUT
 
           echo "Channel: $CHANNEL"
           echo "Version: $VERSION"
@@ -121,42 +138,43 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          version: ${{ env.PNPM_VERSION }}
+          bun-version: ${{ env.BUN_VERSION }}
 
+      # ph and npm (version bump, publish with provenance) run on Node.
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: "pnpm"
 
       - name: Configure git
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Install ph-cli
+      # ph-cmd provides the `ph` binary that `ph update` needs.
+      - name: Install ph-cmd
         run: |
           CHANNEL="${{ needs.prepare.outputs.channel }}"
           case "$CHANNEL" in
-            dev) pnpm add -g @powerhousedao/ph-cli@dev ;;
-            staging) pnpm add -g @powerhousedao/ph-cli@staging ;;
-            *) pnpm add -g @powerhousedao/ph-cli@latest ;;
+            dev) bun add -g ph-cmd@dev ;;
+            staging) bun add -g ph-cmd@staging ;;
+            *) bun add -g ph-cmd@latest ;;
           esac
 
       - name: Update Powerhouse dependencies
         run: ph update
 
       - name: Install dependencies
-        run: pnpm install
+        run: bun install
 
       - name: Build package
-        run: pnpm build
+        run: bun run build
 
       - name: Run tests
-        run: pnpm test || true
+        run: bun run test || true
         continue-on-error: true
 
       - name: Bump version
@@ -180,7 +198,7 @@ jobs:
 
       - name: Commit changes
         run: |
-          git add package.json pnpm-lock.yaml
+          git add package.json bun.lock
           git commit -m "chore: sync powerhouse dependencies to ${{ needs.prepare.outputs.version }}
 
           - Updated to powerhouse ${{ needs.prepare.outputs.version }}
@@ -191,23 +209,23 @@ jobs:
         run: git push
 
       - name: Setup npm for publishing
-        if: needs.prepare.outputs.dry_run != 'true' && secrets.NPM_ACCESS_TOKEN != ''
+        if: needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.npm_token_set == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           registry-url: "https://registry.npmjs.org"
 
       - name: Publish to npm with provenance
-        if: needs.prepare.outputs.dry_run != 'true' && secrets.NPM_ACCESS_TOKEN != ''
+        if: needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.npm_token_set == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_ACCESS_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
         run: |
           CHANNEL="${{ needs.prepare.outputs.channel }}"
           if [ "$CHANNEL" = "latest" ] || [ "$CHANNEL" = "main" ]; then
-            pnpm publish --access public --tag latest --no-git-checks
+            npm publish --access public --tag latest
           else
-            pnpm publish --access public --tag $CHANNEL --no-git-checks
+            npm publish --access public --tag $CHANNEL
           fi
 
       - name: Create git tag
@@ -225,8 +243,7 @@ jobs:
     if: |
       needs.prepare.outputs.skip_docker != 'true' &&
       needs.prepare.outputs.dry_run != 'true' &&
-      secrets.DOCKER_USERNAME != '' &&
-      secrets.DOCKER_PASSWORD != ''
+      needs.prepare.outputs.docker_credentials_set == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -251,33 +268,33 @@ jobs:
           PROJECT_NAME="${{ needs.prepare.outputs.project_name }}"
 
           # Check if project exists, create if not
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \\
-            -u "${{ secrets.DOCKER_USERNAME }}:${{ secrets.DOCKER_PASSWORD }}" \\
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            -u "${{ secrets.DOCKER_USERNAME }}:${{ secrets.DOCKER_PASSWORD }}" \
             "https://${{ env.DOCKER_REGISTRY }}/api/v2.0/projects?name=${PROJECT_NAME}")
 
           if [ "$STATUS" = "200" ]; then
             # Check if the project is in the response
-            EXISTS=$(curl -s \\
-              -u "${{ secrets.DOCKER_USERNAME }}:${{ secrets.DOCKER_PASSWORD }}" \\
-              "https://${{ env.DOCKER_REGISTRY }}/api/v2.0/projects?name=${PROJECT_NAME}" | \\
-              jq -r ".[] | select(.name==\\"${PROJECT_NAME}\\") | .name")
+            EXISTS=$(curl -s \
+              -u "${{ secrets.DOCKER_USERNAME }}:${{ secrets.DOCKER_PASSWORD }}" \
+              "https://${{ env.DOCKER_REGISTRY }}/api/v2.0/projects?name=${PROJECT_NAME}" | \
+              jq -r ".[] | select(.name==\"${PROJECT_NAME}\") | .name")
 
             if [ "$EXISTS" = "$PROJECT_NAME" ]; then
               echo "Project ${PROJECT_NAME} already exists"
             else
               echo "Creating project ${PROJECT_NAME}..."
-              curl -X POST \\
-                -u "${{ secrets.DOCKER_USERNAME }}:${{ secrets.DOCKER_PASSWORD }}" \\
-                -H "Content-Type: application/json" \\
-                -d "{\\"project_name\\": \\"${PROJECT_NAME}\\", \\"public\\": false}" \\
+              curl -X POST \
+                -u "${{ secrets.DOCKER_USERNAME }}:${{ secrets.DOCKER_PASSWORD }}" \
+                -H "Content-Type: application/json" \
+                -d "{\"project_name\": \"${PROJECT_NAME}\", \"public\": false}" \
                 "https://${{ env.DOCKER_REGISTRY }}/api/v2.0/projects"
             fi
           else
             echo "Creating project ${PROJECT_NAME}..."
-            curl -X POST \\
-              -u "${{ secrets.DOCKER_USERNAME }}:${{ secrets.DOCKER_PASSWORD }}" \\
-              -H "Content-Type: application/json" \\
-              -d "{\\"project_name\\": \\"${PROJECT_NAME}\\", \\"public\\": false}" \\
+            curl -X POST \
+              -u "${{ secrets.DOCKER_USERNAME }}:${{ secrets.DOCKER_PASSWORD }}" \
+              -H "Content-Type: application/json" \
+              -d "{\"project_name\": \"${PROJECT_NAME}\", \"public\": false}" \
               "https://${{ env.DOCKER_REGISTRY }}/api/v2.0/projects"
           fi
 
@@ -368,5 +385,5 @@ jobs:
           echo "| Dry Run | ${{ needs.prepare.outputs.dry_run }} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Docker Images" >> $GITHUB_STEP_SUMMARY
-          echo "- \\`${{ env.DOCKER_REGISTRY }}/${{ needs.prepare.outputs.project_name }}/connect:v${{ needs.update-and-publish.outputs.new_version }}\\`" >> $GITHUB_STEP_SUMMARY
-          echo "- \\`${{ env.DOCKER_REGISTRY }}/${{ needs.prepare.outputs.project_name }}/switchboard:v${{ needs.update-and-publish.outputs.new_version }}\\`" >> $GITHUB_STEP_SUMMARY
+          echo "- `${{ env.DOCKER_REGISTRY }}/${{ needs.prepare.outputs.project_name }}/connect:v${{ needs.update-and-publish.outputs.new_version }}`" >> $GITHUB_STEP_SUMMARY
+          echo "- `${{ env.DOCKER_REGISTRY }}/${{ needs.prepare.outputs.project_name }}/switchboard:v${{ needs.update-and-publish.outputs.new_version }}`" >> $GITHUB_STEP_SUMMARY

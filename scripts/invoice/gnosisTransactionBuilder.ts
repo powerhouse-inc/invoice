@@ -1,5 +1,5 @@
-import SafeApiKit from "@safe-global/api-kit";
-import Safe from "@safe-global/protocol-kit";
+import safeApiModule from "@safe-global/api-kit";
+import safeProtocolModule from "@safe-global/protocol-kit";
 import { OperationType } from "@safe-global/types-kit";
 import { ethers, AbiCoder } from "ethers";
 import dotenv from "dotenv";
@@ -8,7 +8,21 @@ import {
   type ChainConfig,
 } from "../../editors/invoice-editor/utils/utils.js";
 
-dotenv.config();
+if (process.env.PH_NO_DOTENV === undefined) {
+  dotenv.config();
+}
+
+// The SDKs publish CommonJS-shaped declarations alongside ESM default classes.
+type SafeApiKitClass = typeof safeApiModule.default;
+type SafeProtocolClass = typeof safeProtocolModule.default;
+const SafeApiKit =
+  typeof safeApiModule === "function"
+    ? (safeApiModule as SafeApiKitClass)
+    : safeApiModule.default;
+const Safe =
+  typeof safeProtocolModule === "function"
+    ? (safeProtocolModule as SafeProtocolClass)
+    : safeProtocolModule.default;
 
 // --- Type definitions ---
 export interface PayerWallet {
@@ -29,17 +43,66 @@ export interface TokenInfo {
   decimals: number;
 }
 
-export interface PaymentDetail {
+export type PaymentDetail = {
   payeeWallet: PayeeWallet;
   token: TokenInfo;
   amount: string | number;
-}
+};
 
-export interface TransferResult {
+export type TransferResult = {
   success: true;
   txHash: string;
   safeAddress: string;
   paymentDetails: PaymentDetail[];
+};
+
+export class PaymentProposalError extends Error {
+  constructor(
+    readonly publicMessage: string,
+    detail = publicMessage,
+  ) {
+    super(detail);
+  }
+}
+
+/** Round to the nearest token unit, rounding half units up. */
+export function amountToUnits(
+  amount: number | string,
+  decimals: number,
+): bigint {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) {
+    throw new PaymentProposalError(
+      "Token decimals must be an integer from 0 to 255",
+    );
+  }
+
+  const decimal = String(amount).trim();
+  const numericAmount = Number(decimal);
+  if (
+    !/^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(decimal) ||
+    !Number.isFinite(numericAmount) ||
+    numericAmount <= 0
+  ) {
+    throw new PaymentProposalError(
+      "Payment amount must be a finite positive number",
+    );
+  }
+
+  const [mantissa, exponent = "0"] = decimal
+    .replace(/^\+/, "")
+    .toLowerCase()
+    .split("e");
+  const [whole, fraction = ""] = mantissa.split(".");
+  // Keep the original decimal digits, especially for strings with 18 decimals.
+  const digits = (whole + fraction).replace(/^0+/, "");
+  const shift = Number(exponent) + decimals - fraction.length;
+  if (shift >= 0) {
+    return BigInt(digits + "0".repeat(shift));
+  }
+
+  const split = digits.length + shift;
+  const units = split > 0 ? BigInt(digits.slice(0, split)) : 0n;
+  return split >= 0 && digits[split] >= "5" ? units + 1n : units;
 }
 
 // Alchemy RPC endpoints (server-side only, requires ALCHEMY_API_KEY)
@@ -87,7 +150,8 @@ function getSafeAddress(): string {
     const envVarName = isProduction
       ? "PRODUCTION_SAFE_ADDRESS"
       : "DEV_STAGING_SAFE_ADDRESS";
-    throw new Error(
+    throw new PaymentProposalError(
+      "Payment service is not configured",
       `Missing ${envVarName} in .env (NODE_ENV=${process.env.NODE_ENV || "undefined"})`,
     );
   }
@@ -109,16 +173,7 @@ function buildPayerWallet(chainKey: string, config: ChainConfig): PayerWallet {
   };
 }
 
-function getPayerWallets(): Record<string, PayerWallet> {
-  return {
-    BASE: buildPayerWallet("base", CHAIN_CONFIGS.base),
-    ETHEREUM: buildPayerWallet("ethereum", CHAIN_CONFIGS.ethereum),
-    "ARBITRUM ONE": buildPayerWallet(
-      "arbitrum one",
-      CHAIN_CONFIGS["arbitrum one"],
-    ),
-  };
-}
+let proposalQueue = Promise.resolve();
 
 /**
  * Retry helper with exponential backoff for Safe API calls
@@ -160,52 +215,57 @@ async function withRetry<T>(
 }
 
 // --- Implementation ---
-/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return */
 async function initSafeProtocolKit(
   rpcs: string[],
   privateKey: string,
   walletAddress: string,
 ) {
-  let lastError: Error = new Error("No RPC endpoints provided");
   for (const rpc of rpcs) {
+    const host = new URL(rpc).hostname;
     try {
-      console.log(`Trying RPC: ${rpc}`);
-      // @ts-expect-error - Safe.init typing mismatch with runtime API
+      console.log(`Trying RPC: ${host}`);
       const kit = await Safe.init({
         provider: rpc,
         signer: privateKey,
         safeAddress: walletAddress,
       });
-      console.log(`Connected via RPC: ${rpc}`);
+      console.log(`Connected via RPC: ${host}`);
       return kit;
-    } catch (err: unknown) {
-      console.warn(
-        `RPC failed (${rpc}):`,
-        err instanceof Error ? err.message : err,
-      );
-      lastError = err instanceof Error ? err : new Error(String(err));
+    } catch {
+      console.warn(`RPC failed (${host})`);
     }
   }
-  throw lastError;
+  throw new Error("Could not connect to any RPC endpoint");
 }
-/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return */
 
-/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
 async function executeTransferProposal(
   chainName: string,
   paymentDetailsInput: PaymentDetail | PaymentDetail[],
 ): Promise<TransferResult> {
-  const wallets = getPayerWallets();
-  const payerWallet = wallets[chainName.toUpperCase()];
+  const chainKey = chainName.trim().toLowerCase();
+  if (!Object.hasOwn(CHAIN_CONFIGS, chainKey)) {
+    throw new PaymentProposalError("Unsupported payment chain");
+  }
 
   const paymentDetails = Array.isArray(paymentDetailsInput)
     ? paymentDetailsInput
     : [paymentDetailsInput];
 
   const privateKey = process.env.SIGNER_PRIVATE_KEY;
-  if (!privateKey) {
-    throw new Error("Missing SIGNER_PRIVATE_KEY in .env");
+  if (!privateKey?.trim()) {
+    throw new PaymentProposalError(
+      "Payment service is not configured",
+      "Missing SIGNER_PRIVATE_KEY",
+    );
   }
+  const apiKey = process.env.SAFE_API_KEY;
+  if (!apiKey?.trim()) {
+    throw new PaymentProposalError(
+      "Payment service is not configured",
+      "Missing SAFE_API_KEY",
+    );
+  }
+  const payerWallet = buildPayerWallet(chainKey, CHAIN_CONFIGS[chainKey]);
 
   console.log("\n=== Safe Transfer Initialization ===");
   console.log(`Chain: ${payerWallet.chainName} (${payerWallet.chainId})`);
@@ -214,38 +274,24 @@ async function executeTransferProposal(
   // Build ordered list of RPCs: primary + fallbacks
   const rpcs: string[] = [payerWallet.rpc, ...payerWallet.fallbackRpcs];
 
-  // Set up provider and signer using the primary RPC
-  const provider = new ethers.JsonRpcProvider(payerWallet.rpc);
-  const signer = new ethers.Wallet(privateKey, provider);
+  const senderAddress = new ethers.Wallet(privateKey).address;
 
   // Safe API and Protocol Kit instances
-  // @ts-expect-error - SafeApiKit constructor typing mismatch with runtime API
   const safeApiKit = new SafeApiKit({
     chainId: BigInt(payerWallet.chainId),
-    apiKey: process.env.SAFE_API_KEY,
+    apiKey,
   });
-
-  // Get next nonce with retry logic for rate limiting
-  const nextNonce = await withRetry(
-    () => safeApiKit.getNextNonce(getSafeAddress()),
-    3,
-    1000,
-    "getNextNonce",
-  );
-  console.log("Next Nonce: ", nextNonce);
-
-  // Initialize Safe Protocol Kit with RPC fallback
-  const protocolKit = await initSafeProtocolKit(
-    rpcs,
-    privateKey,
-    payerWallet.address,
-  );
 
   // Build the batch of ERC-20 transfer calls
   const coder = AbiCoder.defaultAbiCoder();
   const transactions = paymentDetails.map((pd) => {
     const { payeeWallet, token, amount } = pd;
-    const amountSmall = ethers.parseUnits(amount.toString(), token.decimals);
+    const amountSmall = amountToUnits(amount, token.decimals);
+    if (amountSmall === 0n) {
+      throw new PaymentProposalError(
+        "Payment amount rounds to zero token units",
+      );
+    }
 
     console.log("\n--- Preparing transfer ---");
     console.log(`Token: ${token.symbol} @ ${token.evmAddress}`);
@@ -267,73 +313,62 @@ async function executeTransferProposal(
     };
   });
 
-  console.log("\n=== Creating Safe transaction ===");
-  const safeTx = await protocolKit.createTransaction({
-    transactions,
-    options: {
-      nonce: nextNonce,
-    },
-  });
+  const protocolKit = await initSafeProtocolKit(
+    rpcs,
+    privateKey,
+    payerWallet.address,
+  );
 
-  console.log("\n=== Signing & proposing ===");
-  const safeTxHash = await protocolKit.getTransactionHash(safeTx);
-  const signature = await protocolKit.signHash(safeTxHash);
-  const senderAddress = await signer.getAddress();
+  // Keep the nonce lookup and proposal in the same process-wide queue entry.
+  const proposal = proposalQueue.then(async (): Promise<TransferResult> => {
+    const nextNonce = Number(
+      await withRetry(
+        () => safeApiKit.getNextNonce(payerWallet.address),
+        3,
+        1000,
+        "getNextNonce",
+      ),
+    );
+    if (!Number.isSafeInteger(nextNonce) || nextNonce < 0) {
+      throw new Error("Safe Transaction Service returned an invalid nonce");
+    }
 
-  // Propose transaction with retry logic for rate limiting
-  await withRetry(
-    async () => {
-      try {
-        await safeApiKit.proposeTransaction({
+    console.log("Creating Safe transaction with nonce", nextNonce);
+    const safeTx = await protocolKit.createTransaction({
+      transactions,
+      options: { nonce: nextNonce },
+    });
+    const safeTxHash = await protocolKit.getTransactionHash(safeTx);
+    const signature = await protocolKit.signHash(safeTxHash);
+
+    await withRetry(
+      () =>
+        safeApiKit.proposeTransaction({
           safeAddress: payerWallet.address,
           safeTransactionData: safeTx.data,
           safeTxHash,
           senderAddress,
           senderSignature: signature.data,
-        });
-      } catch (err: unknown) {
-        console.error("Propose TX payload:", {
-          safeAddress: payerWallet.address,
-          safeTxHash,
-          senderAddress,
-          nonce: nextNonce,
-        });
-        // Make a raw fetch to surface the actual API error body
-        try {
-          const apiUrl = `https://safe-transaction-mainnet.safe.global/api/v1/safes/${payerWallet.address}/multisig-transactions/`;
-          const rawRes = await fetch(apiUrl, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json",
-            },
-            body: JSON.stringify({
-              ...safeTx.data,
-              safeTxHash,
-              sender: senderAddress,
-              signature: signature.data,
-            }),
-          });
-          const rawBody = await rawRes.text();
-          console.error(`Safe API raw response (${rawRes.status}):`, rawBody);
-        } catch {
-          // ignore debug fetch failure
-        }
-        throw err;
-      }
-    },
-    3,
-    1000,
-    "proposeTransaction",
-  );
+        }),
+      3,
+      1000,
+      "proposeTransaction",
+    );
 
-  return {
-    success: true,
-    txHash: safeTxHash,
-    safeAddress: payerWallet.address,
-    paymentDetails,
-  };
+    return {
+      success: true,
+      txHash: safeTxHash,
+      safeAddress: payerWallet.address,
+      paymentDetails,
+    };
+  });
+
+  // Release the queue on both outcomes so a failed proposal cannot block later payments.
+  proposalQueue = proposal.then(
+    () => undefined,
+    () => undefined,
+  );
+  return proposal;
 }
-/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
 
 export { executeTransferProposal };

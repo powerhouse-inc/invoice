@@ -13,17 +13,18 @@
     }
   ],
   "apps": [],
-  "editors": [ 
+  "editors": [
     {
       "id": "powerhouse-invoice-editor",
-      "name": "Invoice Editor"
+      "name": "invoice",
+      "documentTypes": ["powerhouse/invoice"]
     }
   ],
   "processors": [],
   "subgraphs": [
     {
       "id": "invoice-addon",
-      "name": "Invoice Addon"
+      "name": "invoice-addon"
     }
   ],
   "config": [
@@ -42,7 +43,7 @@
     {
       "name": "ALCHEMY_API_KEY",
       "type": "secret",
-      "description": "Alchemy RPC API key. Used by scripts/alchemy/* (Alchemy environment + helpers) to query on-chain data and by account-transactions / accounts editors. Obtain from the Alchemy dashboard.",
+      "description": "Alchemy RPC API key. Used by scripts/invoice/gnosisTransactionBuilder.ts for the chain RPC endpoints it proposes Safe transactions through. Obtain from the Alchemy dashboard.",
       "required": false
     },
     {

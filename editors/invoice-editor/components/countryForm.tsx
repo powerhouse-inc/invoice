@@ -61,7 +61,10 @@ export const CountryForm = ({
         // required
         // defaultValue={countryCode}
         value={countryCode}
-        className={twMerge("text-foreground placeholder:text-muted-foreground", className)}
+        className={twMerge(
+          "text-foreground placeholder:text-muted-foreground",
+          className,
+        )}
         warnings={warnings}
         includeDependentAreas={true}
       />

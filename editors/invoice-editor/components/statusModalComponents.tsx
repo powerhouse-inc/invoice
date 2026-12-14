@@ -1,130 +1,91 @@
-import {
-  type InvoiceDocument,
-  type ClosureReason,
-  type Payment,
-  actions,
-} from "document-models/invoice";
-import { useEffect } from "react";
+import type { Payment, Rejection } from "document-models/invoice";
 import {
   Textarea,
   Checkbox,
   Select,
-  DatePicker,
   TextInput,
 } from "@powerhousedao/document-engineering/ui";
-import { dateToDatetime, datetimeToDate } from "../utils/utils.js";
 import { focusNextOnEnter } from "../utils/inputHelpers.js";
+import { datetimeToDate, formatNumber } from "../utils/utils.js";
+import type { ModalFields, SetModalField } from "../hooks/useStatusWorkflow.js";
+import { InvoiceDateField } from "./invoiceDateField.js";
 
-// Modal content components
-interface IssueInvoiceModalContentProps {
-  invoiceNoInput: string;
-  setInvoiceNoInput: React.Dispatch<React.SetStateAction<string>>;
-  state: InvoiceDocument["state"]["global"];
-  dispatch: (action: any) => void;
-  setWarning: (hasWarning: boolean) => void;
+/** Props every input modal gets: the modal's fields and their setter. */
+interface ModalFieldProps {
+  readonly fields: ModalFields;
+  readonly setField: SetModalField;
 }
+
+const LABEL = "block mb-1 text-left text-sm text-foreground";
+
+const CLOSURE_REASON_OPTIONS = [
+  { label: "Underpaid", value: "UNDERPAID" },
+  { label: "Overpaid", value: "OVERPAID" },
+  { label: "Cancelled", value: "CANCELLED" },
+] as const;
+
+function isClosureReason(
+  value: string,
+): value is (typeof CLOSURE_REASON_OPTIONS)[number]["value"] {
+  return CLOSURE_REASON_OPTIONS.some((option) => option.value === value);
+}
+
 export function IssueInvoiceModalContent({
-  invoiceNoInput,
-  setInvoiceNoInput,
-  state,
-  dispatch,
-  setWarning,
-}: IssueInvoiceModalContentProps) {
-  useEffect(() => {
-    if (invoiceNoInput === "" || state.dateIssued === "") {
-      setWarning(true);
-    } else {
-      setWarning(false);
-    }
-  }, [invoiceNoInput, state.dateIssued, setWarning]);
-
-  const warning = invoiceNoInput === "" || state.dateIssued === "";
-
+  fields,
+  setField,
+}: ModalFieldProps) {
   return (
-    <div>
-      {warning && (
-        <div className="my-6 rounded-md bg-destructive/15 p-4 text-center flex flex-col items-center justify-center min-h-[64px]">
-          <div className="text-destructive">
-            <p>Warning: Fill in all fields before continuing.</p>
-          </div>
-        </div>
-      )}
+    <div className="w-full">
       <div>
-        <label className="block mb-1 text-sm text-foreground">
+        <label htmlFor="issue-modal-invoice-no" className={LABEL}>
           Invoice Number:
         </label>
         <TextInput
-          placeholder={"Add invoice number"}
-          value={invoiceNoInput}
-          onChange={(e) => setInvoiceNoInput(e.target.value)}
-          onBlur={(e) => {
-            const newValue = e.target.value;
-            if (newValue !== state.invoiceNo) {
-              dispatch(actions.editInvoice({ invoiceNo: newValue }));
-            }
-          }}
+          id="issue-modal-invoice-no"
+          placeholder="Add invoice number"
+          value={fields.invoiceNo}
+          onChange={(e) => setField("invoiceNo", e.target.value)}
           onKeyDown={focusNextOnEnter}
         />
       </div>
       <div className="mt-4">
-        <label className="block mb-1 text-sm text-foreground">
+        <label htmlFor="issue-modal-date" className={LABEL}>
           Issue Date:
         </label>
-        <DatePicker
+        <InvoiceDateField
+          id="issue-modal-date"
           name="issueDate"
-          dateFormat="YYYY-MM-DD"
-          className="w-full bg-background border border-border"
-          onChange={(e) => {
-            const dateOnly = e.target.value.split("T")[0];
-            const datetime = dateToDatetime(dateOnly);
-            dispatch(
-              actions.editInvoice({
-                dateIssued: datetime,
-              }),
-            );
-          }}
-          value={datetimeToDate(state.dateIssued)}
+          value={fields.issueDate}
+          onCommit={(date) => setField("issueDate", date)}
         />
       </div>
     </div>
   );
 }
 
-interface RejectInvoiceModalContentProps {
-  state: InvoiceDocument["state"]["global"];
-  dispatch: (action: any) => void;
-  setWarning: (hasWarning: boolean) => void;
-  setRejectReason: (reason: string) => void;
-  setFinalReason: (final: boolean) => void;
-  finalReason: boolean;
-  rejectReason: string;
-}
 export function RejectInvoiceModalContent({
-  setRejectReason,
-  setFinalReason,
-  finalReason,
-  rejectReason,
-}: RejectInvoiceModalContentProps) {
+  fields,
+  setField,
+}: ModalFieldProps) {
   return (
     <div className="w-full">
       <div>
-        <label className="block mb-1 text-sm text-foreground">Reason:</label>
+        <label htmlFor="reject-modal-reason" className={LABEL}>
+          Reason:
+        </label>
         <Textarea
+          id="reject-modal-reason"
           autoExpand={true}
-          placeholder={"Add reason"}
-          value={rejectReason}
-          onChange={(e) => {
-            setRejectReason(e.target.value);
-          }}
+          placeholder="Add reason"
+          value={fields.rejectReason}
+          onChange={(e) => setField("rejectReason", e.target.value)}
         />
       </div>
       <div className="mt-4 flex justify-center gap-2">
         <Checkbox
           label="Final"
-          value={finalReason}
-          onChange={() => {
-            setFinalReason(!finalReason);
-          }}
+          value={fields.finalRejection}
+          onChange={(checked: boolean) => setField("finalRejection", checked)}
         />
       </div>
     </div>
@@ -132,207 +93,161 @@ export function RejectInvoiceModalContent({
 }
 
 export function FinalRejectionModalContent({
-  rejectReason,
+  rejection,
 }: {
-  rejectReason: string;
+  readonly rejection: Rejection | undefined;
 }) {
   return (
-    <div>Invoice is rejected with reason: {rejectReason} and is final.</div>
+    <div>
+      This invoice was rejected as final
+      {rejection?.reason ? `, with the reason: ${rejection.reason}` : ""}. It
+      can&apos;t be re-issued.
+    </div>
   );
-}
-
-interface SchedulePaymentModalContentProps {
-  paymentRef: string;
-  setPaymentRef: (paymentRef: string) => void;
 }
 
 export function SchedulePaymentModalContent({
-  paymentRef,
-  setPaymentRef,
-}: SchedulePaymentModalContentProps) {
+  fields,
+  setField,
+}: ModalFieldProps) {
   return (
     <div className="w-full">
-      <div>
-        <label className="block mb-1 text-sm text-foreground">
-          Payment Reference:
-        </label>
-        <Textarea
-          autoExpand={true}
-          placeholder={"Add payment reference"}
-          value={paymentRef}
-          onChange={(e) => {
-            setPaymentRef(e.target.value);
-          }}
-        />
-      </div>
+      <label htmlFor="schedule-modal-ref" className={LABEL}>
+        Payment Reference:
+      </label>
+      <Textarea
+        id="schedule-modal-ref"
+        autoExpand={true}
+        placeholder="Add payment reference"
+        value={fields.paymentRef}
+        onChange={(e) => setField("paymentRef", e.target.value)}
+      />
     </div>
   );
-}
-
-interface ClosePaymentModalContentProps {
-  closureReason: string;
-  setClosureReason: (closureReason: string) => void;
 }
 
 export function ClosePaymentModalContent({
-  closureReason,
-  setClosureReason,
-}: ClosePaymentModalContentProps) {
+  fields,
+  setField,
+}: ModalFieldProps) {
   return (
-    <div className="w-[250px]">
-      <div className="justify-center">
-        <label className="block mb-2 text-sm text-foreground">
-          Closure Reason:
-        </label>
-        <Select
-          className="text-foreground"
-          options={[
-            {
-              label: "Underpaid",
-              value: "UNDERPAID",
-            },
-            {
-              label: "Overpaid",
-              value: "OVERPAID",
-            },
-            {
-              label: "Cancelled",
-              value: "CANCELLED",
-            },
-          ]}
-          value={closureReason}
-          onChange={(e) => {
-            setClosureReason(e as ClosureReason);
-          }}
-        />
-      </div>
+    <div className="w-full max-w-[250px]">
+      <label htmlFor="close-modal-reason" className={LABEL}>
+        Closure Reason:
+      </label>
+      <Select
+        id="close-modal-reason"
+        className="text-foreground"
+        options={[...CLOSURE_REASON_OPTIONS]}
+        value={fields.closureReason}
+        placeholder="Choose a reason"
+        searchable={false}
+        onChange={(value) => {
+          const reason = Array.isArray(value) ? value[0] : value;
+          setField("closureReason", isClosureReason(reason) ? reason : "");
+        }}
+      />
     </div>
   );
-}
-
-interface RegisterPaymentTxModalContentProps {
-  paymentDate: string;
-  setPaymentDate: (paymentDate: string) => void;
-  txnRef: string;
-  setTxnRef: (txnRef: string) => void;
 }
 
 export function RegisterPaymentTxModalContent({
-  paymentDate,
-  setPaymentDate,
-  txnRef,
-  setTxnRef,
-}: RegisterPaymentTxModalContentProps) {
-  return (
-    <div className="w-full">
-      <div className="mt-4">
-        <label className="block mb-1 text-sm text-foreground">
-          Payment Date:
-        </label>
-        <DatePicker
-          name="paymentDate"
-          dateFormat="YYYY-MM-DD"
-          className="w-full bg-background border border-border"
-          onChange={(e) => {
-            setPaymentDate(e.target.value);
-          }}
-          value={paymentDate}
-        />
-      </div>
-      <div className="mt-4">
-        <label className="block mb-1 text-sm text-foreground">
-          Transaction Reference:
-        </label>
-        <Textarea
-          autoExpand={true}
-          placeholder={"Add transaction reference"}
-          value={txnRef}
-          onChange={(e) => {
-            setTxnRef(e.target.value);
-          }}
-        />
-      </div>
-    </div>
-  );
-}
-
-interface ReportPaymentIssueModalContentProps {
-  paymentIssue: string;
-  setPaymentIssue: (paymentIssue: string) => void;
-}
-
-export function ReportPaymentIssueModalContent({
-  paymentIssue,
-  setPaymentIssue,
-}: ReportPaymentIssueModalContentProps) {
+  fields,
+  setField,
+}: ModalFieldProps) {
   return (
     <div className="w-full">
       <div>
-        <label className="block mb-1 text-sm text-foreground">
-          Payment Issue:
+        <label htmlFor="register-modal-date" className={LABEL}>
+          Payment Date:
+        </label>
+        <InvoiceDateField
+          id="register-modal-date"
+          name="paymentDate"
+          value={fields.paymentDate}
+          onCommit={(date) => setField("paymentDate", date)}
+        />
+      </div>
+      <div className="mt-4">
+        <label htmlFor="register-modal-tx" className={LABEL}>
+          Transaction Reference:
         </label>
         <Textarea
+          id="register-modal-tx"
           autoExpand={true}
-          placeholder={"Add payment issue"}
-          value={paymentIssue}
-          onChange={(e) => {
-            setPaymentIssue(e.target.value);
-          }}
+          placeholder="Add transaction reference"
+          value={fields.txnRef}
+          onChange={(e) => setField("txnRef", e.target.value)}
         />
       </div>
     </div>
   );
 }
 
-interface ConfirmPaymentModalContentProps {
-  paymentAmount: string;
-  setPaymentAmount: (paymentAmount: string) => void;
-  payments: Payment[];
+export function ReportPaymentIssueModalContent({
+  fields,
+  setField,
+}: ModalFieldProps) {
+  return (
+    <div className="w-full">
+      <label htmlFor="issue-report-modal-text" className={LABEL}>
+        Payment Issue:
+      </label>
+      <Textarea
+        id="issue-report-modal-text"
+        autoExpand={true}
+        placeholder="Add payment issue"
+        value={fields.paymentIssue}
+        onChange={(e) => setField("paymentIssue", e.target.value)}
+      />
+    </div>
+  );
+}
+
+interface ConfirmPaymentModalContentProps extends ModalFieldProps {
+  readonly payment: Payment | undefined;
+  readonly currency: string;
 }
 
 export function ConfirmPaymentModalContent({
-  paymentAmount,
-  setPaymentAmount,
-  payments,
+  fields,
+  setField,
+  payment,
+  currency,
 }: ConfirmPaymentModalContentProps) {
+  const details = [
+    ["Processor Reference", payment?.processorRef],
+    ["Payment Date", datetimeToDate(payment?.paymentDate)],
+    ["Transaction Reference", payment?.txnRef],
+  ] as const;
   return (
-    <div className="w-full">
-      <div className="flex flex-col gap-2">
-        <label className="block mb-1 text-sm font-bold text-foreground">
-          Processor Reference :
-        </label>
-        <span className="break-all max-w-full">
-          {payments[payments.length - 1].processorRef}
-        </span>
-      </div>
-      <div className="flex flex-col gap-2 mt-4">
-        <label className="block mb-1 text-sm font-bold text-foreground">
-          Payment Date :
-        </label>
-        <span className="break-all max-w-full">
-          {payments[payments.length - 1].paymentDate}
-        </span>
-      </div>
-      <div className="flex flex-col gap-2 mt-4">
-        <label className="block mb-1 text-sm font-bold text-foreground">
-          Transaction Reference :
-        </label>
-        <span className="break-all max-w-full">
-          {payments[payments.length - 1].txnRef}
-        </span>
-      </div>
+    <div className="w-full text-left">
+      <dl className="flex flex-col gap-4">
+        {details.map(([term, value]) => (
+          <div key={term} className="flex flex-col gap-1">
+            <dt className="text-sm font-bold text-foreground">{term}</dt>
+            <dd className="break-all max-w-full">{value || "—"}</dd>
+          </div>
+        ))}
+      </dl>
       <div className="mt-4">
-        <label className="block mb-1 text-sm font-bold text-foreground">
-          Payment Amount:
+        <label
+          htmlFor="confirm-modal-amount"
+          className="block mb-1 text-sm font-bold text-foreground"
+        >
+          Payment Amount{currency ? ` (${currency})` : ""}:
         </label>
         <input
+          id="confirm-modal-amount"
           className="w-full rounded-md border border-input px-3 py-2 bg-background text-foreground placeholder:text-muted-foreground"
           type="number"
-          name="Enter payment amount"
-          value={paymentAmount}
-          onChange={(e) => {
-            setPaymentAmount(e.target.value);
-          }}
+          inputMode="decimal"
+          min="0"
+          step="any"
+          name="paymentAmount"
+          placeholder={formatNumber(0)}
+          value={fields.paymentAmount}
+          onChange={(e) => setField("paymentAmount", e.target.value)}
         />
       </div>
     </div>

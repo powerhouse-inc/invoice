@@ -6,7 +6,7 @@
  *   2. Verbatim grounding — checks the value appears in the raw PDF text,
  *      catching cases where the LLM hallucinated or transposed characters
  */
-import { getAddress, isAddress } from "ethers";
+import { getAddress } from "ethers";
 
 export type ConfidenceLevel = "high" | "medium" | "low";
 
@@ -35,9 +35,6 @@ export function validateEthAddress(value: unknown): FieldValidation {
     const checksummed = getAddress(stripped);
     return { valid: true, normalized: checksummed };
   } catch {
-    if (isAddress(stripped.toLowerCase())) {
-      return { valid: true, normalized: stripped.toLowerCase() };
-    }
     return { valid: false, reason: "checksum", normalized: stripped };
   }
 }

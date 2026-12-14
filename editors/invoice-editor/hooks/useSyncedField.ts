@@ -1,32 +1,37 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useCallback } from "react";
 
 /**
- * Hook for a locally editable field that syncs from external value (e.g. document state)
- * and commits on blur/demand.
+ * A locally editable text field that follows an external value (document
+ * state) and commits on blur or on demand.
  *
- * Follows vercel-react-best-practices:
- * - Derived/sync logic isolated
- * - Reduces boilerplate effects + state in main component
+ * `commit` calls `onCommit` only when the local text differs from the external
+ * value, with a missing external value counting as `""` (so blurring an empty
+ * field whose value is `null` dispatches nothing), and only while `editable`
+ * is true: committing into a locked invoice would only be rejected.
  */
 export function useSyncedField(
   externalValue: string | undefined | null,
-  onCommit: (value: string) => void
+  onCommit: (value: string) => void,
+  editable = true,
 ) {
   const [localValue, setLocalValue] = useState(externalValue ?? "");
+  const [syncedExternalValue, setSyncedExternalValue] = useState(externalValue);
 
-  // Sync from external when it changes (necessary for document-driven updates)
-  useEffect(() => {
+  // Sync from external when it changes (necessary for document-driven updates).
+  // Adjusted during render so the new value shows without an extra commit.
+  if (externalValue !== syncedExternalValue) {
+    setSyncedExternalValue(externalValue);
     if (externalValue !== undefined) {
       setLocalValue(externalValue || "");
     }
-  }, [externalValue]);
+  }
 
   const commit = useCallback(() => {
-    const current = localValue || "";
-    if (externalValue !== current) {
-      onCommit(current);
+    if (!editable) return;
+    if (localValue !== (externalValue ?? "")) {
+      onCommit(localValue);
     }
-  }, [localValue, externalValue, onCommit]);
+  }, [editable, localValue, externalValue, onCommit]);
 
   return {
     value: localValue,

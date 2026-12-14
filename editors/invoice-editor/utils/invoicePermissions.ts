@@ -13,7 +13,7 @@ import type { Status } from "document-models/invoice";
  * tags. Those are how an already-issued invoice progresses toward being paid, so
  * freezing them would strand it.
  *
- * This mirrors the reducer guards in `document-models/invoice/v1/src/reducers/*`.
+ * This mirrors the reducer guards in `document-models/invoice/v1/modules/*`.
  * The reducers are the real enforcement — an MCP or GraphQL caller never runs
  * this code — and the UI uses it only to avoid offering edits that would be
  * rejected anyway.

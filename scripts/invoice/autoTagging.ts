@@ -18,6 +18,22 @@ export interface TaggingResult {
   reason?: string;
 }
 
+/** The fields of a line item that auto-tagging reads and writes. */
+export interface TaggableLineItem {
+  description: string;
+  totalPriceTaxIncl: number;
+  lineItemTag?: unknown[] | null;
+}
+
+/** A line item after auto-tagging, with the result that tagged it (if any). */
+export type TaggedLineItem<T extends TaggableLineItem> = T & {
+  taggingResult: TaggingResult | null;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
 // Xero expense account options from tagMapping.tsx
 const XERO_EXPENSE_ACCOUNTS: Record<string, string> = {
   "2001": "2001 - Clearing Account",
@@ -76,13 +92,13 @@ const KEYWORD_RULES = [
     reason: "Known software platform",
   },
   {
-    patterns: ["software", "saas", "subscription", "api", "hosting", "cloud"],
+    patterns: ["software", "saas", "api", "hosting", "cloud"],
     account: "701",
     confidence: 0.85,
     reason: "Software/SaaS keywords",
   },
   {
-    patterns: ["subscription", "monthly", "annual"],
+    patterns: ["subscription", "subscriptions", "monthly", "annual"],
     account: "485",
     confidence: 0.8,
     reason: "General subscription",
@@ -90,7 +106,14 @@ const KEYWORD_RULES = [
 
   // Travel & Transportation
   {
-    patterns: ["airline", "flight", "airfare", "airport"],
+    patterns: [
+      "airline",
+      "airlines",
+      "flight",
+      "flights",
+      "airfare",
+      "airport",
+    ],
     account: "3002",
     confidence: 0.95,
     reason: "Air travel",
@@ -98,6 +121,7 @@ const KEYWORD_RULES = [
   {
     patterns: [
       "hotel",
+      "hotels",
       "accommodation",
       "lodging",
       "booking.com",
@@ -205,7 +229,14 @@ const VENDOR_RULES = [
   },
   { vendors: ["uber", "lyft"], account: "3004", confidence: 0.98 },
   {
-    vendors: ["delta", "american airlines", "united"],
+    vendors: [
+      "delta air lines",
+      "delta airlines",
+      "american airlines",
+      "united airlines",
+      "delta flight",
+      "united flight",
+    ],
     account: "3002",
     confidence: 0.98,
   },
@@ -232,6 +263,11 @@ const AMOUNT_RULES = [
   },
 ];
 
+function matchesWholeTerm(text: string, term: string): boolean {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}\\b`).test(text);
+}
+
 /**
  * Main auto-tagging function using smart hybrid approach
  */
@@ -245,7 +281,11 @@ export function autoTagLineItem(
 
   // 1. Try vendor-specific rules first (highest confidence)
   for (const rule of VENDOR_RULES) {
-    if (rule.vendors.some((v) => desc.includes(v) || vendorLower.includes(v))) {
+    const matchedVendor = rule.vendors.find(
+      (term) =>
+        matchesWholeTerm(desc, term) || matchesWholeTerm(vendorLower, term),
+    );
+    if (matchedVendor) {
       const label = XERO_EXPENSE_ACCOUNTS[rule.account];
       return {
         tag: {
@@ -255,14 +295,14 @@ export function autoTagLineItem(
         },
         confidence: rule.confidence,
         method: "vendor",
-        reason: `Matched vendor: ${rule.vendors[0]}`,
+        reason: `Matched vendor: ${matchedVendor}`,
       };
     }
   }
 
   // 2. Try keyword-based rules
   for (const rule of KEYWORD_RULES) {
-    if (rule.patterns.some((pattern) => desc.includes(pattern))) {
+    if (rule.patterns.some((pattern) => matchesWholeTerm(desc, pattern))) {
       const label = XERO_EXPENSE_ACCOUNTS[rule.account];
       return {
         tag: {
@@ -280,7 +320,7 @@ export function autoTagLineItem(
   // 3. Try amount-based rules
   for (const rule of AMOUNT_RULES) {
     if (amount >= rule.range.min && amount <= rule.range.max) {
-      if (rule.patterns.some((pattern) => desc.includes(pattern))) {
+      if (rule.patterns.some((pattern) => matchesWholeTerm(desc, pattern))) {
         const label = XERO_EXPENSE_ACCOUNTS[rule.account];
         return {
           tag: {
@@ -307,8 +347,8 @@ export async function claudeClassifyExpense(
   description: string,
   amount: number,
 ): Promise<TaggingResult | null> {
-  const apiKey =
-    typeof process !== "undefined" ? process.env?.CLAUDE_API_KEY : undefined;
+  const env = typeof process !== "undefined" ? process.env : undefined;
+  const apiKey = env?.CLAUDE_API_KEY;
   if (!apiKey) {
     return null;
   }
@@ -352,11 +392,19 @@ Respond with ONLY the category name: SOFTWARE|TRAVEL|CONTRACTOR|LEGAL|OFFICE|MAR
       throw new Error(`Claude API error: ${response.status}`);
     }
 
-    const result = await response.json();
-    const category = result.content[0]?.text?.trim().toUpperCase();
+    const result: unknown = await response.json();
+    if (!isRecord(result) || !Array.isArray(result.content)) {
+      throw new Error("Unexpected Claude API response");
+    }
+    const firstBlock: unknown = result.content[0];
+    const text = isRecord(firstBlock) ? firstBlock.text : undefined;
+    if (text !== undefined && text !== null && typeof text !== "string") {
+      throw new TypeError("Claude API returned a non-string text block");
+    }
+    const category = text?.trim().toUpperCase();
 
     // Map category to Xero account
-    const categoryMapping: Record<string, string> = {
+    const categoryMapping: Partial<Record<string, string>> = {
       SOFTWARE: "701",
       TRAVEL: "3005",
       CONTRACTOR: "4009",
@@ -367,7 +415,7 @@ Respond with ONLY the category name: SOFTWARE|TRAVEL|CONTRACTOR|LEGAL|OFFICE|MAR
     };
 
     const account =
-      categoryMapping[category as keyof typeof categoryMapping] || "453";
+      (category === undefined ? undefined : categoryMapping[category]) || "453";
     const label = XERO_EXPENSE_ACCOUNTS[account];
 
     return {
@@ -378,9 +426,9 @@ Respond with ONLY the category name: SOFTWARE|TRAVEL|CONTRACTOR|LEGAL|OFFICE|MAR
       },
       confidence: 0.6, // Lower confidence for Claude classifications
       method: "claude",
-      reason: `Claude classified as ${category}`,
+      reason: `Claude classified as ${String(category)}`,
     };
-  } catch (error) {
+  } catch {
     return null;
   }
 }
@@ -388,8 +436,10 @@ Respond with ONLY the category name: SOFTWARE|TRAVEL|CONTRACTOR|LEGAL|OFFICE|MAR
 /**
  * Process multiple line items with auto-tagging
  */
-export async function autoTagLineItems(lineItems: any[]): Promise<any[]> {
-  const results = [];
+export async function autoTagLineItems<T extends TaggableLineItem>(
+  lineItems: T[],
+): Promise<TaggedLineItem<T>[]> {
+  const results: TaggedLineItem<T>[] = [];
 
   for (const item of lineItems) {
     const result = autoTagLineItem(item.description, item.totalPriceTaxIncl);

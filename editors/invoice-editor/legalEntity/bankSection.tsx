@@ -1,10 +1,9 @@
+import type { Bank } from "document-models/invoice";
 import {
   type ComponentPropsWithRef,
   forwardRef,
   type Ref,
-  useCallback,
   useState,
-  useEffect,
   useMemo,
 } from "react";
 import { twMerge } from "tailwind-merge";
@@ -15,14 +14,33 @@ import { Select, TextInput } from "@powerhousedao/document-engineering/ui";
 import { focusNextOnEnter, toInputWarnings } from "../utils/inputHelpers.js";
 import { isValidIBAN } from "../validation/validationRules.js";
 import { STATE_PROVINCE_OPTIONS } from "./legalEntity.js";
+import { keysOf, useStoredFieldsDraft } from "./useStoredFieldsDraft.js";
 
 const ACCOUNT_TYPES = ["CHECKING", "SAVINGS", "TRUST"] as const;
+type AccountType = (typeof ACCOUNT_TYPES)[number];
+
+const ACCOUNT_TYPE_OPTIONS = ACCOUNT_TYPES.map((type) => ({
+  label: type,
+  value: type,
+}));
+
+const SEPA_SWIFT_CURRENCIES = ["EUR", "DKK", "GBP", "CHF", "JPY"];
+
+function toAccountType(value: string | string[]): AccountType | undefined {
+  const selected = Array.isArray(value) ? value[0] : value;
+  return ACCOUNT_TYPES.find((type) => type === selected);
+}
+
+function selectedValue(value: string | string[]): string {
+  return Array.isArray(value) ? (value.at(0) ?? "") : value;
+}
 
 export type LegalEntityBankSectionProps = Omit<
   ComponentPropsWithRef<"div">,
   "children"
 > & {
-  readonly value: EditLegalEntityBankInput;
+  /** The document's bank (nested address / intermediary bank), or `{}` when none is set. */
+  readonly value: Partial<Bank>;
   readonly onChange: (value: EditLegalEntityBankInput) => void;
   readonly countryvalidation?: ValidationResult | null;
   readonly ibanvalidation?: ValidationResult | null;
@@ -33,37 +51,67 @@ export type LegalEntityBankSectionProps = Omit<
   readonly currency: string;
 };
 
-function flattenBankInput(value: any) {
+type BankField = keyof EditLegalEntityBankInput;
+
+/** The fields typed into a text input (the account types are selects). */
+type TextBankField = Exclude<
+  BankField,
+  "accountType" | "accountTypeIntermediary"
+>;
+
+/** Flat, editable copy of the bank: one string per `EditLegalEntityBankInput` field. */
+type BankFormState = Record<BankField, string>;
+
+type TextBankFields = Partial<Record<TextBankField, string>>;
+
+/** Flattens the stored bank. Missing values are "", so null → "" is no change. */
+function flattenBankInput(value: Partial<Bank>): BankFormState {
+  const address = value.address;
+  const intermediary = value.intermediaryBank;
   return {
-    ...value,
-    ...(value.address && {
-      streetAddress: value.address.streetAddress ?? "",
-      extendedAddress: value.address.extendedAddress ?? "",
-      city: value.address.city ?? "",
-      postalCode: value.address.postalCode ?? "",
-      country: value.address.country ?? "",
-      stateProvince: value.address.stateProvince ?? "",
-    }),
-    ...(value.intermediaryBank && {
-      ABAIntermediary: value.intermediaryBank.ABA ?? "",
-      BICIntermediary: value.intermediaryBank.BIC ?? "",
-      SWIFTIntermediary: value.intermediaryBank.SWIFT ?? "",
-      accountNumIntermediary: value.intermediaryBank.accountNum ?? "",
-      accountTypeIntermediary: value.intermediaryBank.accountType ?? "",
-      beneficiaryIntermediary: value.intermediaryBank.beneficiary ?? "",
-      memoIntermediary: value.intermediaryBank.memo ?? "",
-      nameIntermediary: value.intermediaryBank.name ?? "",
-      streetAddressIntermediary:
-        value.intermediaryBank.address?.streetAddress ?? "",
-      extendedAddressIntermediary:
-        value.intermediaryBank.address?.extendedAddress ?? "",
-      cityIntermediary: value.intermediaryBank.address?.city ?? "",
-      postalCodeIntermediary: value.intermediaryBank.address?.postalCode ?? "",
-      countryIntermediary: value.intermediaryBank.address?.country ?? "",
-      stateProvinceIntermediary:
-        value.intermediaryBank.address?.stateProvince ?? "",
-    }),
+    name: value.name ?? "",
+    streetAddress: address?.streetAddress ?? "",
+    extendedAddress: address?.extendedAddress ?? "",
+    city: address?.city ?? "",
+    postalCode: address?.postalCode ?? "",
+    country: address?.country ?? "",
+    stateProvince: address?.stateProvince ?? "",
+    ABA: value.ABA ?? "",
+    BIC: value.BIC ?? "",
+    SWIFT: value.SWIFT ?? "",
+    accountNum: value.accountNum ?? "",
+    accountType: value.accountType ?? "",
+    beneficiary: value.beneficiary ?? "",
+    memo: value.memo ?? "",
+    nameIntermediary: intermediary?.name ?? "",
+    streetAddressIntermediary: intermediary?.address.streetAddress ?? "",
+    extendedAddressIntermediary: intermediary?.address.extendedAddress ?? "",
+    cityIntermediary: intermediary?.address.city ?? "",
+    postalCodeIntermediary: intermediary?.address.postalCode ?? "",
+    countryIntermediary: intermediary?.address.country ?? "",
+    stateProvinceIntermediary: intermediary?.address.stateProvince ?? "",
+    ABAIntermediary: intermediary?.ABA ?? "",
+    BICIntermediary: intermediary?.BIC ?? "",
+    SWIFTIntermediary: intermediary?.SWIFT ?? "",
+    accountNumIntermediary: intermediary?.accountNum ?? "",
+    accountTypeIntermediary: intermediary?.accountType ?? "",
+    beneficiaryIntermediary: intermediary?.beneficiary ?? "",
+    memoIntermediary: intermediary?.memo ?? "",
   };
+}
+
+function hasIntermediaryData(state: BankFormState): boolean {
+  return !!(
+    state.accountNumIntermediary ||
+    state.nameIntermediary ||
+    state.beneficiaryIntermediary ||
+    state.ABAIntermediary ||
+    state.BICIntermediary ||
+    state.SWIFTIntermediary ||
+    state.streetAddressIntermediary ||
+    state.cityIntermediary ||
+    state.countryIntermediary
+  );
 }
 
 export const LegalEntityBankSection = forwardRef(
@@ -83,96 +131,101 @@ export const LegalEntityBankSection = forwardRef(
       currency,
       ...divProps
     } = props;
-    const [showIntermediary, setShowIntermediary] = useState<boolean>(false);
+    const stored = useMemo(() => flattenBankInput(value), [value]);
+    // A stored change (a blurred field's dispatch, a PDF import) overwrites
+    // only the fields it changed, so unblurred typing elsewhere survives.
+    const [localState, setLocalState] = useStoredFieldsDraft(stored);
 
-    const [localState, setLocalState] = useState(flattenBankInput(value));
-
-    useEffect(() => {
-      setLocalState(flattenBankInput(value));
-
-      // Check if there's any intermediary bank data
-      const hasIntermediaryData = !!(
-        localState.accountNumIntermediary ||
-        localState.nameIntermediary ||
-        localState.beneficiaryIntermediary ||
-        localState.ABAIntermediary ||
-        localState.BICIntermediary ||
-        localState.SWIFTIntermediary ||
-        localState.streetAddressIntermediary ||
-        localState.cityIntermediary ||
-        localState.countryIntermediary
-      );
-
-      setShowIntermediary(hasIntermediaryData);
-    }, [value]);
-
-    const handleInputChange = useCallback(function handleInputChange(
-      field: keyof EditLegalEntityBankInput,
-      event: React.ChangeEvent<
-        HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
-      >,
-    ) {
-      setLocalState((prevState: ReturnType<typeof flattenBankInput>) => ({
-        ...prevState,
-        [field]: event.target.value,
-      }));
-    }, []);
-
-    const handleBlur = useCallback(
-      function handleBlur(
-        field: keyof EditLegalEntityBankInput,
-        event: React.FocusEvent<
-          HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
-        >,
-      ) {
-        onChange({
-          [field]: event.target.value,
-        } as Partial<EditLegalEntityBankInput>);
-      },
-      [onChange],
+    // Ticked when the bank has intermediary data, and kept ticked once the
+    // user ticks it, before any intermediary field has been saved.
+    const storedHasIntermediary = hasIntermediaryData(stored);
+    const [showIntermediary, setShowIntermediary] = useState(
+      storedHasIntermediary,
     );
+    const [prevStoredHasIntermediary, setPrevStoredHasIntermediary] = useState(
+      storedHasIntermediary,
+    );
+    if (storedHasIntermediary !== prevStoredHasIntermediary) {
+      setPrevStoredHasIntermediary(storedHasIntermediary);
+      if (storedHasIntermediary) setShowIntermediary(true);
+    }
 
-    const handleIntermediaryToggle = useCallback(
-      function handleIntermediaryToggle(
+    function setFields(fields: Partial<BankFormState>) {
+      setLocalState((prevState) => ({ ...prevState, ...fields }));
+    }
+
+    /** Dispatches the fields whose value differs from the stored one. */
+    function commit(fields: TextBankFields) {
+      const input: TextBankFields = {};
+      for (const field of keysOf(fields)) {
+        const next = fields[field];
+        if (next !== undefined && next !== stored[field]) input[field] = next;
+      }
+      if (keysOf(input).length > 0) onChange(input);
+    }
+
+    function createInputHandler(field: TextBankField) {
+      return function handleFieldChange(
         event: React.ChangeEvent<HTMLInputElement>,
       ) {
-        setShowIntermediary(event.target.checked);
-      },
-      [showIntermediary],
-    );
-
-    function createInputHandler(field: keyof EditLegalEntityBankInput) {
-      return function handleFieldChange(
-        event: React.ChangeEvent<
-          HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
-        >,
-      ) {
-        handleInputChange(field, event);
+        setFields({ [field]: event.target.value });
       };
     }
 
-    function createBlurHandler(field: keyof EditLegalEntityBankInput) {
+    function createBlurHandler(field: TextBankField) {
       return function handleFieldBlur(
-        event: React.FocusEvent<
-          HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
-        >,
+        event: React.FocusEvent<HTMLInputElement>,
       ) {
-        handleBlur(field, event);
+        commit({ [field]: event.target.value });
       };
     }
 
-    const SEPA_SWIFT_CURRENCIES = ["EUR", "DKK", "GBP", "CHF", "JPY"];
+    /**
+     * SWIFT/BIC is one input, shown as `BIC || SWIFT`; it writes the same code
+     * to both so what is shown is what is stored, and clearing it clears both.
+     */
+    function swiftBicHandlers(
+      bicField: TextBankField,
+      swiftField: TextBankField,
+    ) {
+      return {
+        value: localState[bicField] || localState[swiftField],
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+          setFields({
+            [bicField]: event.target.value,
+            [swiftField]: event.target.value,
+          });
+        },
+        onBlur: (event: React.FocusEvent<HTMLInputElement>) => {
+          commit({
+            [bicField]: event.target.value,
+            [swiftField]: event.target.value,
+          });
+        },
+      };
+    }
+
+    function handleSelect(field: TextBankField, selected: string) {
+      setFields({ [field]: selected });
+      commit({ [field]: selected });
+    }
 
     const usdIbanPayment = useMemo(
-      () => isValidIBAN(localState.accountNum ?? "") && currency === "USD",
+      () => isValidIBAN(localState.accountNum) && currency === "USD",
       [localState.accountNum, currency],
+    );
+    const isSepaCurrency = SEPA_SWIFT_CURRENCIES.includes(currency);
+    const mainSwiftBic = swiftBicHandlers("BIC", "SWIFT");
+    const intermediarySwiftBic = swiftBicHandlers(
+      "BICIntermediary",
+      "SWIFTIntermediary",
     );
 
     return (
       <div
         {...divProps}
         className={twMerge(
-          "rounded-lg border border-border bg-card p-6",
+          "rounded-lg border border-border bg-card p-4 sm:p-6",
           props.className,
         )}
         ref={ref}
@@ -186,15 +239,14 @@ export const LegalEntityBankSection = forwardRef(
               <div>
                 <label className="block text-sm font-medium text-foreground mb-1">
                   Account Number
-                  {isValidIBAN(localState.accountNum ?? "") && (
+                  {isValidIBAN(localState.accountNum) && (
                     <span className="ml-2 text-status-success font-medium">
                       IBAN
                     </span>
                   )}
                 </label>
                 <TextInput
-                  // input={localState.accountNum ?? ""}
-                  value={localState.accountNum ?? ""}
+                  value={localState.accountNum}
                   placeholder="Account Number"
                   onBlur={createBlurHandler("accountNum")}
                   onChange={createInputHandler("accountNum")}
@@ -203,9 +255,9 @@ export const LegalEntityBankSection = forwardRef(
                     // Prefer the first failing validation between IBAN and generic account number
                     (() => {
                       const firstInvalid =
-                        (ibanvalidation &&
-                          !ibanvalidation.isValid &&
-                          ibanvalidation) ||
+                        (ibanvalidation && !ibanvalidation.isValid
+                          ? ibanvalidation
+                          : null) ||
                         (accountNumbervalidation &&
                           !accountNumbervalidation.isValid &&
                           accountNumbervalidation);
@@ -223,42 +275,32 @@ export const LegalEntityBankSection = forwardRef(
             </div>
 
             <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <label className="block mb-1 text-sm font-medium text-foreground">
                     Account Type
                   </label>
                   <Select
                     className="h-10 w-full text-md mb-2 text-foreground border-border"
-                    options={ACCOUNT_TYPES.map((type) => ({
-                      label: type,
-                      value: type,
-                    }))}
+                    options={ACCOUNT_TYPE_OPTIONS}
                     contentClassName="bg-popover border border-border"
-                    value={localState.accountType ?? ""}
-                    onChange={(value) => {
-                      // Update local state
-                      setLocalState(
-                        (prevState: ReturnType<typeof flattenBankInput>) => ({
-                          ...prevState,
-                          accountType: value as string,
-                        }),
-                      );
-                      // Dispatch to parent component
-                      onChange({
-                        accountType: value as string,
-                      } as Partial<EditLegalEntityBankInput>);
+                    value={localState.accountType}
+                    onChange={(selected) => {
+                      const accountType = toAccountType(selected);
+                      if (!accountType) return;
+                      setFields({ accountType });
+                      if (accountType !== stored.accountType) {
+                        onChange({ accountType });
+                      }
                     }}
                   />
                 </div>
                 <div className="space-y-2">
-                  {SEPA_SWIFT_CURRENCIES.includes(currency) ? (
+                  {isSepaCurrency ? (
                     <TextInput
-                      value={(localState.BIC || localState.SWIFT) ?? ""}
+                      {...mainSwiftBic}
                       label="SWIFT/BIC"
                       placeholder="SWIFT/BIC"
-                      onBlur={createBlurHandler("BIC")}
-                      onChange={createInputHandler("BIC")}
                       className="h-10 w-full text-md mb-2 border-border"
                       warnings={toInputWarnings(bicvalidation)}
                       onKeyDown={focusNextOnEnter}
@@ -266,7 +308,7 @@ export const LegalEntityBankSection = forwardRef(
                   ) : (
                     <div>
                       <TextInput
-                        value={localState.ABA ?? ""}
+                        value={localState.ABA}
                         label="Routing Number (ABA/ACH)"
                         placeholder="Routing Number (ABA/ACH)"
                         onBlur={createBlurHandler("ABA")}
@@ -278,11 +320,9 @@ export const LegalEntityBankSection = forwardRef(
                         onKeyDown={focusNextOnEnter}
                       />
                       <TextInput
-                        value={(localState.BIC || localState.SWIFT) ?? ""}
+                        {...mainSwiftBic}
                         label="SWIFT/BIC"
                         placeholder="SWIFT/BIC"
-                        onBlur={createBlurHandler("SWIFT")}
-                        onChange={createInputHandler("SWIFT")}
                         className="h-10 w-full text-md mb-2 border-border"
                         warnings={toInputWarnings(bicvalidation)}
                         onKeyDown={focusNextOnEnter}
@@ -296,9 +336,8 @@ export const LegalEntityBankSection = forwardRef(
 
           <div className="space-y-4">
             <TextInput
-              // input={localState.beneficiary ?? ""}
-              value={localState.beneficiary ?? ""}
-              label="Beneficiary Information"
+              value={localState.beneficiary}
+              label="Beneficiary"
               placeholder="Beneficiary Name"
               onBlur={createBlurHandler("beneficiary")}
               onChange={createInputHandler("beneficiary")}
@@ -309,9 +348,8 @@ export const LegalEntityBankSection = forwardRef(
 
           <div className="space-y-4">
             <TextInput
-              // input={localState.name ?? ""}
-              value={localState.name ?? ""}
-              label="Bank Details"
+              value={localState.name}
+              label="Bank Name"
               placeholder="Bank Name"
               onBlur={createBlurHandler("name")}
               onChange={createInputHandler("name")}
@@ -324,8 +362,7 @@ export const LegalEntityBankSection = forwardRef(
           <div className="space-y-4">
             <div className="space-y-4 rounded-lg">
               <TextInput
-                // input={localState.streetAddress ?? ""}
-                value={localState.streetAddress ?? ""}
+                value={localState.streetAddress}
                 label="Bank Address"
                 placeholder="Street Address"
                 onBlur={createBlurHandler("streetAddress")}
@@ -334,18 +371,16 @@ export const LegalEntityBankSection = forwardRef(
                 onKeyDown={focusNextOnEnter}
               />
               <TextInput
-                // input={localState.extendedAddress ?? ""}
-                value={localState.extendedAddress ?? ""}
+                value={localState.extendedAddress}
                 placeholder="Extended Address"
                 onBlur={createBlurHandler("extendedAddress")}
                 onChange={createInputHandler("extendedAddress")}
                 className="h-10 w-full text-md mb-2 border-border"
                 onKeyDown={focusNextOnEnter}
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <TextInput
-                  // input={localState.city ?? ""}
-                  value={localState.city ?? ""}
+                  value={localState.city}
                   label="City"
                   placeholder="City"
                   onBlur={createBlurHandler("city")}
@@ -362,19 +397,16 @@ export const LegalEntityBankSection = forwardRef(
                       <Select
                         className="h-10 w-full text-md mb-2 text-foreground border-border"
                         options={STATE_PROVINCE_OPTIONS}
-                        value={localState.stateProvince ?? ""}
-                        onChange={(value) => {
-                          createBlurHandler("stateProvince")({
-                            target: { value: value as string },
-                          } as React.FocusEvent<HTMLInputElement>);
-                        }}
+                        value={localState.stateProvince}
+                        onChange={(selected) =>
+                          handleSelect("stateProvince", selectedValue(selected))
+                        }
                         searchable={true}
                       />
                     </>
                   ) : (
                     <TextInput
-                      // input={localState.stateProvince ?? ""}
-                      value={localState.stateProvince ?? ""}
+                      value={localState.stateProvince}
                       label="State/Province"
                       placeholder="State/Province"
                       onBlur={createBlurHandler("stateProvince")}
@@ -385,10 +417,9 @@ export const LegalEntityBankSection = forwardRef(
                   )}
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <TextInput
-                  // input={localState.postalCode ?? ""}
-                  value={localState.postalCode ?? ""}
+                  value={localState.postalCode}
                   label="Postal Code"
                   placeholder="Postal Code"
                   onBlur={createBlurHandler("postalCode")}
@@ -398,7 +429,7 @@ export const LegalEntityBankSection = forwardRef(
                 />
                 <CountryForm
                   label="Country"
-                  country={localState.country ?? ""}
+                  country={localState.country}
                   handleInputChange={createInputHandler("country")}
                   handleBlur={createBlurHandler("country")}
                   className="h-10 w-full text-md mb-2 border-border"
@@ -410,8 +441,7 @@ export const LegalEntityBankSection = forwardRef(
 
           <div className="space-y-2">
             <TextInput
-              // input={localState.memo ?? ""}
-              value={localState.memo ?? ""}
+              value={localState.memo}
               label="Memo"
               placeholder="Memo"
               onBlur={createBlurHandler("memo")}
@@ -427,7 +457,7 @@ export const LegalEntityBankSection = forwardRef(
                 checked={showIntermediary}
                 className="size-4 rounded border-input text-primary focus:ring-2 focus:ring-ring"
                 id="showIntermediary"
-                onChange={handleIntermediaryToggle}
+                onChange={(event) => setShowIntermediary(event.target.checked)}
                 type="checkbox"
               />
               <span className="text-sm font-medium text-foreground">
@@ -437,7 +467,7 @@ export const LegalEntityBankSection = forwardRef(
           </div>
 
           {showIntermediary ? (
-            <div className="bg-primary/10 mt-4 space-y-6 rounded-lg border border-primary/30 p-6">
+            <div className="bg-primary/10 mt-4 space-y-6 rounded-lg border border-primary/30 p-4 sm:p-6">
               <h3 className="text-lg font-semibold text-foreground">
                 Intermediary Bank Details
               </h3>
@@ -445,92 +475,64 @@ export const LegalEntityBankSection = forwardRef(
                 <div className="space-y-4">
                   <div className="space-y-2">
                     <TextInput
-                      // input={localState.accountNumIntermediary ?? ""}
-                      value={localState.accountNumIntermediary ?? ""}
+                      value={localState.accountNumIntermediary}
                       label="Account Number"
                       placeholder="Intermediary Account Number"
                       onBlur={createBlurHandler("accountNumIntermediary")}
-                      onChange={createInputHandler(
-                        "accountNumIntermediary",
-                      )}
+                      onChange={createInputHandler("accountNumIntermediary")}
                       className="h-10 w-full text-md mb-2 border-border"
                       onKeyDown={focusNextOnEnter}
                     />
                   </div>
 
                   <div className="space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <div className="space-y-2">
                         <label className="block mb-1 text-sm font-medium text-foreground">
                           Account Type
                         </label>
                         <Select
                           className="h-10 w-full text-md mb-2 text-foreground border-border"
-                          options={ACCOUNT_TYPES.map((type) => ({
-                            label: type,
-                            value: type,
-                          }))}
-                          value={localState.accountType ?? ""}
-                          onChange={(value) => {
-                            // Update local state
-                            setLocalState(
-                              (
-                                prevState: ReturnType<typeof flattenBankInput>,
-                              ) => ({
-                                ...prevState,
-                                accountType: value as string,
-                              }),
-                            );
-                            // Dispatch to parent component
-                            onChange({
-                              accountType: value as string,
-                            } as Partial<EditLegalEntityBankInput>);
+                          options={ACCOUNT_TYPE_OPTIONS}
+                          value={localState.accountTypeIntermediary}
+                          onChange={(selected) => {
+                            const accountTypeIntermediary =
+                              toAccountType(selected);
+                            if (!accountTypeIntermediary) return;
+                            setFields({ accountTypeIntermediary });
+                            if (
+                              accountTypeIntermediary !==
+                              stored.accountTypeIntermediary
+                            ) {
+                              onChange({ accountTypeIntermediary });
+                            }
                           }}
                         />
                       </div>
                       <div className="space-y-2">
-                        {SEPA_SWIFT_CURRENCIES.includes(currency) ? (
+                        {isSepaCurrency ? (
                           <TextInput
-                            value={
-                              (localState.SWIFTIntermediary ||
-                                localState.BICIntermediary) ??
-                              ""
-                            }
+                            {...intermediarySwiftBic}
                             label="SWIFT/BIC"
                             placeholder="SWIFT/BIC"
-                            onBlur={createBlurHandler("BICIntermediary")}
-                            onChange={createInputHandler(
-                              "BICIntermediary",
-                            )}
                             className="h-10 w-full text-md mb-2 border-border"
-                            warnings={toInputWarnings(bicvalidation)}
                             onKeyDown={focusNextOnEnter}
                           />
                         ) : (
                           <div>
                             <TextInput
-                              value={localState.ABAIntermediary ?? ""}
+                              value={localState.ABAIntermediary}
                               label="Routing Number (ABA/ACH)"
                               placeholder="Routing Number (ABA/ACH)"
                               onBlur={createBlurHandler("ABAIntermediary")}
-                              onChange={createInputHandler(
-                                "ABAIntermediary",
-                              )}
+                              onChange={createInputHandler("ABAIntermediary")}
                               className="h-10 w-full text-md mb-2 border-border"
                               onKeyDown={focusNextOnEnter}
                             />
                             <TextInput
-                              value={
-                                (localState.SWIFTIntermediary ||
-                                  localState.BICIntermediary) ??
-                                ""
-                              }
+                              {...intermediarySwiftBic}
                               label="SWIFT/BIC"
                               placeholder="SWIFT/BIC"
-                              onBlur={createBlurHandler("SWIFTIntermediary")}
-                              onChange={createInputHandler(
-                                "SWIFTIntermediary",
-                              )}
                               className="h-10 w-full text-md mb-2 border-border"
                               onKeyDown={focusNextOnEnter}
                             />
@@ -543,14 +545,11 @@ export const LegalEntityBankSection = forwardRef(
 
                 <div className="space-y-4">
                   <TextInput
-                    // input={localState.beneficiaryIntermediary ?? ""}
-                    value={localState.beneficiaryIntermediary ?? ""}
-                    label="Beneficiary Information"
+                    value={localState.beneficiaryIntermediary}
+                    label="Beneficiary"
                     placeholder="Intermediary Beneficiary Name"
                     onBlur={createBlurHandler("beneficiaryIntermediary")}
-                    onChange={createInputHandler(
-                      "beneficiaryIntermediary",
-                    )}
+                    onChange={createInputHandler("beneficiaryIntermediary")}
                     className="h-10 w-full text-md mb-2 border-border"
                     onKeyDown={focusNextOnEnter}
                   />
@@ -558,9 +557,8 @@ export const LegalEntityBankSection = forwardRef(
 
                 <div className="space-y-4">
                   <TextInput
-                    // input={localState.nameIntermediary ?? ""}
-                    value={localState.nameIntermediary ?? ""}
-                    label="Bank Details"
+                    value={localState.nameIntermediary}
+                    label="Bank Name"
                     placeholder="Intermediary Bank Name"
                     onBlur={createBlurHandler("nameIntermediary")}
                     onChange={createInputHandler("nameIntermediary")}
@@ -572,20 +570,16 @@ export const LegalEntityBankSection = forwardRef(
                 <div className="space-y-4">
                   <div className="space-y-4 rounded-lg">
                     <TextInput
-                      // input={localState.streetAddressIntermediary ?? ""}
-                      value={localState.streetAddressIntermediary ?? ""}
+                      value={localState.streetAddressIntermediary}
                       label="Bank Address"
                       placeholder="Street Address"
                       onBlur={createBlurHandler("streetAddressIntermediary")}
-                      onChange={createInputHandler(
-                        "streetAddressIntermediary",
-                      )}
+                      onChange={createInputHandler("streetAddressIntermediary")}
                       className="h-10 w-full text-md mb-2 border-border"
                       onKeyDown={focusNextOnEnter}
                     />
                     <TextInput
-                      // input={localState.extendedAddressIntermediary ?? ""}
-                      value={localState.extendedAddressIntermediary ?? ""}
+                      value={localState.extendedAddressIntermediary}
                       placeholder="Extended Address"
                       onBlur={createBlurHandler("extendedAddressIntermediary")}
                       onChange={createInputHandler(
@@ -594,16 +588,13 @@ export const LegalEntityBankSection = forwardRef(
                       className="h-10 w-full text-md mb-2 border-border"
                       onKeyDown={focusNextOnEnter}
                     />
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <TextInput
-                        // input={localState.cityIntermediary ?? ""}
-                        value={localState.cityIntermediary ?? ""}
+                        value={localState.cityIntermediary}
                         label="City"
                         placeholder="City"
                         onBlur={createBlurHandler("cityIntermediary")}
-                        onChange={createInputHandler(
-                          "cityIntermediary",
-                        )}
+                        onChange={createInputHandler("cityIntermediary")}
                         className="h-10 w-full text-md mb-2 border-border"
                         onKeyDown={focusNextOnEnter}
                       />
@@ -616,26 +607,26 @@ export const LegalEntityBankSection = forwardRef(
                             <Select
                               className="h-10 w-full text-md mb-2 text-foreground border-border"
                               options={STATE_PROVINCE_OPTIONS}
-                              value={localState.stateProvinceIntermediary ?? ""}
-                              onChange={(value) => {
-                                createBlurHandler("stateProvinceIntermediary")({
-                                  target: { value: value as string },
-                                } as React.FocusEvent<HTMLInputElement>);
-                              }}
+                              value={localState.stateProvinceIntermediary}
+                              onChange={(selected) =>
+                                handleSelect(
+                                  "stateProvinceIntermediary",
+                                  selectedValue(selected),
+                                )
+                              }
                               searchable={true}
                             />
                           </>
                         ) : (
                           <TextInput
-                            // input={localState.stateProvince ?? ""}
-                            value={localState.stateProvinceIntermediary ?? ""}
+                            value={localState.stateProvinceIntermediary}
                             label="State/Province"
                             placeholder="State/Province"
                             onBlur={createBlurHandler(
                               "stateProvinceIntermediary",
                             )}
                             onChange={createInputHandler(
-                              "stateProvince",
+                              "stateProvinceIntermediary",
                             )}
                             className="h-10 w-full text-md mb-2 border-border"
                             onKeyDown={focusNextOnEnter}
@@ -643,22 +634,19 @@ export const LegalEntityBankSection = forwardRef(
                         )}
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <TextInput
-                        // input={localState.postalCodeIntermediary ?? ""}
-                        value={localState.postalCodeIntermediary ?? ""}
+                        value={localState.postalCodeIntermediary}
                         label="Postal Code"
                         placeholder="Postal Code"
                         onBlur={createBlurHandler("postalCodeIntermediary")}
-                        onChange={createInputHandler(
-                          "postalCodeIntermediary",
-                        )}
+                        onChange={createInputHandler("postalCodeIntermediary")}
                         className="h-10 w-full text-md mb-2 border-border"
                         onKeyDown={focusNextOnEnter}
                       />
                       <CountryForm
                         label="Country"
-                        country={localState.countryIntermediary ?? ""}
+                        country={localState.countryIntermediary}
                         handleInputChange={createInputHandler(
                           "countryIntermediary",
                         )}
@@ -671,8 +659,7 @@ export const LegalEntityBankSection = forwardRef(
 
                 <div className="space-y-2">
                   <TextInput
-                    // input={localState.memoIntermediary ?? ""}
-                    value={localState.memoIntermediary ?? ""}
+                    value={localState.memoIntermediary}
                     label="Memo"
                     placeholder="Memo"
                     onBlur={createBlurHandler("memoIntermediary")}

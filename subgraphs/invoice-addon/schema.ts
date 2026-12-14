@@ -1,52 +1,40 @@
-import { gql } from "graphql-tag";
-import type { DocumentNode } from "graphql";
+/**
+ * The types of the invoice-addon subgraph, as `ph` descriptors.
+ */
+import { hostScalars, ph } from "document-model";
 
-export const schema: DocumentNode = gql`
-  """
-  Subgraph definition
-  """
-  type Mutation {
-    Invoice_processGnosisPayment(
-      chainName: String!
-      paymentDetails: JSONObject!
-      invoiceNo: String!
-    ): ProcessGnosisPaymentOutput
-    Invoice_createRequestFinancePayment(
-      paymentData: JSONObject!
-    ): CreateRequestFinancePaymentOutput
-    Invoice_uploadInvoicePdfChunk(
-      chunk: String!
-      chunkIndex: Int!
-      totalChunks: Int!
-      fileName: String!
-      sessionId: String!
-    ): UploadInvoicePdfChunkOutput
-  }
+export const UploadInvoicePdfChunkOutput = ph.object(
+  "UploadInvoicePdfChunkOutput",
+  {
+    description: "Output type for PDF chunk upload",
+    fields: {
+      success: ph.Boolean({ required: true }),
+      data: hostScalars.JSONObject(),
+      error: ph.String(),
+    },
+  },
+);
 
-  """
-  Output type for PDF chunk upload
-  """
-  type UploadInvoicePdfChunkOutput {
-    success: Boolean!
-    data: JSONObject
-    error: String
-  }
+export const CreateRequestFinancePaymentOutput = ph.object(
+  "CreateRequestFinancePaymentOutput",
+  {
+    description: "Output type for request finance payment",
+    fields: {
+      success: ph.Boolean({ required: true }),
+      data: hostScalars.JSONObject(),
+      error: ph.String(),
+    },
+  },
+);
 
-  """
-  Output type for request finance payment
-  """
-  type CreateRequestFinancePaymentOutput {
-    success: Boolean!
-    data: JSONObject
-    error: String
-  }
-
-  """
-  Output type for process gnosis payment
-  """
-  type ProcessGnosisPaymentOutput {
-    success: Boolean!
-    data: JSONObject
-    error: String
-  }
-`;
+export const ProcessGnosisPaymentOutput = ph.object(
+  "ProcessGnosisPaymentOutput",
+  {
+    description: "Output type for process gnosis payment",
+    fields: {
+      success: ph.Boolean({ required: true }),
+      data: hostScalars.JSONObject(),
+      error: ph.String(),
+    },
+  },
+);

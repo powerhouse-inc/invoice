@@ -1,136 +1,144 @@
 import { useCallback } from "react";
 import { actions } from "document-models/invoice";
-import type { InvoiceAction, InvoiceDocument, Status } from "document-models/invoice";
+import type { InvoiceState, Status } from "document-models/invoice";
 import { loadUBLFile } from "../ingestUBL.js";
 import { downloadUBL } from "../exportUBL.js";
-import type { DocumentDispatch } from "@powerhousedao/reactor-browser";
+import type { PHToastFn } from "@powerhousedao/reactor-browser";
+import {
+  type InvoiceDispatch,
+  rejectionMessage,
+  trackDispatches,
+} from "./useInvoiceDispatch.js";
+import { type ActiveModal, finalRejectionOf } from "./useStatusWorkflow.js";
 
 export interface UseInvoiceActionsProps {
-  state: InvoiceDocument["state"]["global"] | undefined;
-  dispatch: DocumentDispatch<InvoiceAction>;
-  toast: any;
-  pdf: { generatePDFBlob: () => Promise<Blob> };
-  validateForStatus: (status: Status, state: any, toast?: any) => boolean | undefined;
-  openModal: (modal: any) => void;
-  setRejectReason: (r: string) => void;
-  setFinalReason: (f: boolean) => void;
+  state: InvoiceState | undefined;
+  dispatch: InvoiceDispatch;
+  toast: PHToastFn | undefined;
+  generatePDFBlob: () => Promise<Blob>;
+  validateForStatus: (
+    status: Status,
+    state: InvoiceState,
+    toast?: PHToastFn,
+  ) => boolean | undefined;
+  openModal: (modal: ActiveModal) => void;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export function useInvoiceActions({
   state,
   dispatch,
   toast,
-  pdf,
+  generatePDFBlob,
   validateForStatus,
   openModal,
-  setRejectReason,
-  setFinalReason,
 }: UseInvoiceActionsProps) {
+  /** Imports a UBL file; the success toast waits until every action applied. */
   const handleFileUpload = useCallback(
-    async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
-      if (!file) return;
-
+    async (file: File) => {
       try {
-        await loadUBLFile({ file, dispatch });
-        toast?.("UBL file uploaded successfully", {
-          type: "success",
-        });
+        const rejected = await trackDispatches(dispatch, (send) =>
+          loadUBLFile({ file, dispatch: send }),
+        );
+        if (rejected.length === 0) {
+          toast?.("UBL file uploaded successfully", { type: "success" });
+        } else {
+          toast?.(
+            `Part of the UBL file was not applied: ${rejectionMessage(rejected)}`,
+            { type: "error" },
+          );
+        }
       } catch (error) {
         console.error("Failed to load UBL file:", error);
-        toast?.("Failed to load UBL file", {
+        toast?.(`Failed to load UBL file: ${errorText(error)}`, {
           type: "error",
         });
       }
     },
-    [dispatch, toast]
+    [dispatch, toast],
   );
 
+  /** Exports the invoice as UBL. Failures end in a toast, never a rejection. */
   const handleExportUBL = useCallback(async () => {
+    if (!state) return;
     try {
-      const pdfBlob = await pdf.generatePDFBlob();
-      const filename = `invoice_${state!.invoiceNo || "export"}.xml`;
-
-      return await downloadUBL({
-        invoice: state!,
-        filename,
+      const pdfBlob = await generatePDFBlob();
+      await downloadUBL({
+        invoice: state,
+        filename: `invoice_${state.invoiceNo || "export"}.xml`,
         pdfBlob,
       });
     } catch (error) {
       console.error("Error exporting to UBL:", error);
       toast?.("Failed to export UBL", { type: "error" });
-      throw error;
     }
-  }, [state, pdf, toast]);
+  }, [state, generatePDFBlob, toast]);
 
+  /**
+   * Starts the move to `newStatus`: a modal for every change that needs input
+   * or a confirmation, a direct dispatch for reset and re-approval.
+   */
   const handleStatusChange = useCallback(
     (newStatus: Status) => {
-      const validationResult = validateForStatus(newStatus, state, toast);
-      if (validationResult) {
-        return;
-      }
-      if (newStatus === "ISSUED") {
-        const trueRejection = state?.rejections.find(
-          (rejection: any) => rejection.final === true
-        );
-        if (state?.status === "REJECTED" && trueRejection) {
-          setRejectReason(trueRejection.reason);
-          setFinalReason(trueRejection.final);
-          openModal("finalRejection");
+      // Without state there is nothing to change (the editor shows no status
+      // control then anyway).
+      if (!state) return;
+      if (validateForStatus(newStatus, state, toast)) return;
+
+      switch (newStatus) {
+        case "ISSUED":
+          openModal(
+            state.status === "REJECTED" && finalRejectionOf(state)
+              ? "finalRejection"
+              : "issueInvoice",
+          );
           return;
-        }
-        openModal("issueInvoice");
-        return;
-      }
-      if (newStatus === "CANCELLED") {
-        dispatch(actions.cancel({}));
-        return;
-      }
-      if (newStatus === "ACCEPTED") {
-        if (state?.status === "PAYMENTCLOSED") {
-          dispatch(actions.reapprovePayment({}));
+        case "CANCELLED":
+          dispatch(actions.cancel());
           return;
-        }
-        dispatch(actions.accept({ payAfter: new Date().toISOString() }));
-        return;
-      }
-      if (newStatus === "REJECTED") {
-        openModal("rejectInvoice");
-        return;
-      }
-      if (newStatus === "DRAFT") {
-        dispatch(actions.reset({}));
-        return;
-      }
-      if (newStatus === "PAYMENTSCHEDULED") {
-        openModal("schedulePayment");
-        return;
-      }
-      if (newStatus === "PAYMENTCLOSED") {
-        openModal("closePayment");
-        return;
-      }
-      if (newStatus === "PAYMENTSENT") {
-        openModal("registerPayment");
-        return;
-      }
-      if (newStatus === "PAYMENTISSUE") {
-        openModal("reportPaymentIssue");
-        return;
-      }
-      if (newStatus === "PAYMENTRECEIVED") {
-        openModal("confirmPayment");
-        return;
+        case "ACCEPTED":
+          if (state.status === "PAYMENTCLOSED") {
+            dispatch(actions.reapprovePayment());
+          } else {
+            dispatch(actions.accept({ payAfter: new Date().toISOString() }));
+          }
+          return;
+        case "REJECTED":
+          openModal("rejectInvoice");
+          return;
+        case "DRAFT":
+          dispatch(actions.reset());
+          return;
+        case "PAYMENTSCHEDULED":
+          openModal("schedulePayment");
+          return;
+        case "PAYMENTCLOSED":
+          openModal("closePayment");
+          return;
+        case "PAYMENTSENT":
+          openModal("registerPayment");
+          return;
+        case "PAYMENTISSUE":
+          openModal("reportPaymentIssue");
+          return;
+        case "PAYMENTRECEIVED":
+          openModal("confirmPayment");
+          return;
       }
     },
-    [state, dispatch, toast, validateForStatus, openModal, setRejectReason, setFinalReason]
+    [state, dispatch, toast, validateForStatus, openModal],
   );
 
   const handleCurrencyChange = useCallback(
     (currency: string) => {
-      dispatch(actions.editInvoice({ currency }));
+      if (currency && currency !== state?.currency) {
+        dispatch(actions.editInvoice({ currency }));
+      }
     },
-    [dispatch]
+    [dispatch, state?.currency],
   );
 
   return {

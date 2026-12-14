@@ -1,19 +1,24 @@
 import { Select } from "@powerhousedao/document-engineering/ui";
 import { Icon } from "@powerhousedao/design-system";
 import { ArrowBigRight, FileCheck } from "lucide-react";
-import { useState } from "react";
+import { type ReactElement, useState } from "react";
+import type { Status } from "document-models/invoice";
 
 interface SelectFieldProps {
-  options: string[];
-  value: string;
-  onChange: (value: string) => void;
+  /** The invoice's current status. */
+  readonly value: string;
+  /** Gets the status the user chose to move to. */
+  readonly onChange: (value: Status) => void;
+  /** False hides "Re-instate Invoice" (the last rejection was final). */
+  readonly id?: string;
+  readonly className?: string;
 }
 
-function warningIcon() {
+function WarningIcon() {
   return <Icon name="WarningFill" color="var(--destructive)" />;
 }
 
-function clockIcon() {
+function ClockIcon() {
   return (
     <FileCheck
       style={{
@@ -30,307 +35,172 @@ function clockIcon() {
 }
 
 function checkCircleIcon(color: string) {
-  return (
-    <FileCheck
-      style={{
-        width: 24,
-        height: 24,
-        fill: color,
-        color: "var(--primary-foreground)",
-      }}
-    />
-  );
+  return function CheckCircleIcon() {
+    return (
+      <FileCheck
+        style={{
+          width: 24,
+          height: 24,
+          fill: color,
+          color: "var(--primary-foreground)",
+        }}
+      />
+    );
+  };
 }
 
 function arrowRightIcon(color: string) {
-  return (
-    <ArrowBigRight
-      style={{ width: 22, height: 22, fill: color, color: color }}
-    />
-  );
+  return function ArrowRightIcon() {
+    return (
+      <ArrowBigRight
+        style={{ width: 22, height: 22, fill: color, color: color }}
+      />
+    );
+  };
 }
 
-const STATUS_OPTIONS_MAP = [
-  {
-    label: "Draft",
-    value: "DRAFT",
-    icon: () => arrowRightIcon("var(--primary)"),
-  },
-  {
-    label: "Issued",
-    value: "ISSUED",
-    icon: () => arrowRightIcon("var(--muted-foreground)"),
-  },
-  {
-    label: "Cancelled",
-    value: "CANCELLED",
-    icon: warningIcon,
-  },
-  {
-    label: "Accepted",
-    value: "ACCEPTED",
-    icon: () => checkCircleIcon("var(--muted-foreground)"),
-  },
-  {
-    label: "Rejected",
-    value: "REJECTED",
-    icon: warningIcon,
-  },
-  {
-    label: "Payment Scheduled",
-    value: "PAYMENTSCHEDULED",
-    icon: clockIcon,
-  },
-  {
-    label: "Payment Sent",
-    value: "PAYMENTSENT",
-    icon: clockIcon,
-  },
-  {
-    label: "Payment Issue",
-    value: "PAYMENTISSUE",
-    icon: warningIcon,
-  },
-  {
-    label: "Payment Received",
-    value: "PAYMENTRECEIVED",
-    icon: () => checkCircleIcon("var(--status-success)"),
-  },
-  {
-    label: "Payment Closed",
-    value: "PAYMENTCLOSED",
-    icon: () => checkCircleIcon("var(--muted-foreground)"),
-  },
-];
+interface StatusOption {
+  readonly label: string;
+  readonly value: string;
+  readonly icon?: () => ReactElement;
+  /** The status this action moves to; absent on the current-status entry. */
+  readonly target?: Status;
+}
 
-export const SelectField = (props: SelectFieldProps) => {
-  const { value: status, onChange } = props;
-  const [selectKey, setSelectKey] = useState(0);
+const PrimaryArrow = arrowRightIcon("var(--primary)");
+const MutedArrow = arrowRightIcon("var(--muted-foreground)");
+const MutedCheck = checkCircleIcon("var(--muted-foreground)");
+const SuccessCheck = checkCircleIcon("var(--status-success)");
 
-  // Determine what options to show
-  const draftActions = [
-    {
-      label: "Draft",
-      value: "DRAFT",
-      icon: () => arrowRightIcon("var(--primary)"),
-    },
-    {
-      label: "Issue Invoice",
-      value: "ISSUE_INVOICE",
-    },
-    {
-      label: "Cancel Invoice",
-      value: "CANCEL_INVOICE",
-    },
-  ];
-
-  const cancelledActions = [
-    {
-      label: "Cancelled",
-      value: "CANCELLED",
-      icon: warningIcon,
-    },
-    {
-      label: "Reset Invoice",
-      value: "RESET_INVOICE",
-    },
-  ];
-
-  const issuedActions = [
-    {
-      label: "Issued",
-      value: "ISSUED",
-      icon: () => arrowRightIcon("var(--muted-foreground)"),
-    },
-    {
-      label: "Reject Invoice",
-      value: "REJECT_INVOICE",
-    },
-    {
-      label: "Accept Invoice",
-      value: "ACCEPT_INVOICE",
-    },
-  ];
-
-  const rejectedActions = [
-    {
-      label: "Rejected",
-      value: "REJECTED",
-      icon: warningIcon,
-    },
+/**
+ * Per status: the current status first (what the select shows), then the
+ * actions that move the invoice on, each with the status it moves to.
+ */
+const STATUS_ACTIONS: Record<Status, readonly StatusOption[]> = {
+  DRAFT: [
+    { label: "Draft", value: "DRAFT", icon: PrimaryArrow },
+    { label: "Issue Invoice", value: "ISSUE_INVOICE", target: "ISSUED" },
+    { label: "Cancel Invoice", value: "CANCEL_INVOICE", target: "CANCELLED" },
+  ],
+  CANCELLED: [
+    { label: "Cancelled", value: "CANCELLED", icon: WarningIcon },
+    { label: "Reset Invoice", value: "RESET_INVOICE", target: "DRAFT" },
+  ],
+  ISSUED: [
+    { label: "Issued", value: "ISSUED", icon: MutedArrow },
+    { label: "Reject Invoice", value: "REJECT_INVOICE", target: "REJECTED" },
+    { label: "Accept Invoice", value: "ACCEPT_INVOICE", target: "ACCEPTED" },
+  ],
+  REJECTED: [
+    { label: "Rejected", value: "REJECTED", icon: WarningIcon },
     {
       label: "Re-instate Invoice",
       value: "RE_INSTATE_INVOICE",
+      target: "ISSUED",
     },
-  ];
-
-  const acceptedActions = [
-    {
-      label: "Accepted",
-      value: "ACCEPTED",
-      icon: () => checkCircleIcon("var(--muted-foreground)"),
-    },
+  ],
+  ACCEPTED: [
+    { label: "Accepted", value: "ACCEPTED", icon: MutedCheck },
     {
       label: "Schedule Payment",
       value: "SCHEDULE_PAYMENT",
+      target: "PAYMENTSCHEDULED",
     },
-    {
-      label: "Close Payment",
-      value: "CLOSE_PAYMENT",
-    },
-  ];
-
-  const paymentScheduledActions = [
-    {
-      label: "Payment Scheduled",
-      value: "PAYMENTSCHEDULED",
-      icon: clockIcon,
-    },
+    { label: "Close Payment", value: "CLOSE_PAYMENT", target: "PAYMENTCLOSED" },
+  ],
+  PAYMENTSCHEDULED: [
+    { label: "Payment Scheduled", value: "PAYMENTSCHEDULED", icon: ClockIcon },
     {
       label: "Register Payment",
       value: "REGISTER_PAYMENT",
+      target: "PAYMENTSENT",
     },
     {
       label: "Report Payment Issue",
       value: "REPORT_PAYMENT_ISSUE",
+      target: "PAYMENTISSUE",
     },
-    {
-      label: "Close Payment",
-      value: "CLOSE_PAYMENT",
-    },
-  ];
-
-  const paymentSentActions = [
-    {
-      label: "Payment Sent",
-      value: "PAYMENTSENT",
-      icon: clockIcon,
-    },
+    { label: "Close Payment", value: "CLOSE_PAYMENT", target: "PAYMENTCLOSED" },
+  ],
+  PAYMENTSENT: [
+    { label: "Payment Sent", value: "PAYMENTSENT", icon: ClockIcon },
     {
       label: "Report Payment Issue",
       value: "REPORT_PAYMENT_ISSUE",
+      target: "PAYMENTISSUE",
     },
     {
       label: "Confirm Payment",
       value: "CONFIRM_PAYMENT",
+      target: "PAYMENTRECEIVED",
     },
-  ];
-
-  const paymentIssueActions = [
-    {
-      label: "Payment Issue",
-      value: "PAYMENTISSUE",
-      icon: warningIcon,
-    },
+  ],
+  PAYMENTISSUE: [
+    { label: "Payment Issue", value: "PAYMENTISSUE", icon: WarningIcon },
     {
       label: "Re-approve Payment",
       value: "RE_APPROVE_PAYMENT",
+      target: "ACCEPTED",
     },
-    {
-      label: "Close Payment",
-      value: "CLOSE_PAYMENT",
-    },
-  ];
-
-  const paymentReceivedActions = [
-    {
-      label: "Payment Received",
-      value: "PAYMENTRECEIVED",
-      icon: () => checkCircleIcon("var(--status-success)"),
-    },
+    { label: "Close Payment", value: "CLOSE_PAYMENT", target: "PAYMENTCLOSED" },
+  ],
+  PAYMENTRECEIVED: [
+    { label: "Payment Received", value: "PAYMENTRECEIVED", icon: SuccessCheck },
     {
       label: "Report Payment Issue",
       value: "REPORT_PAYMENT_ISSUE",
+      target: "PAYMENTISSUE",
     },
-  ];
-
-  const paymentClosedActions = [
-    {
-      label: "Payment Closed",
-      value: "PAYMENTCLOSED",
-      icon: () => checkCircleIcon("var(--muted-foreground)"),
-    },
+  ],
+  PAYMENTCLOSED: [
+    { label: "Payment Closed", value: "PAYMENTCLOSED", icon: MutedCheck },
     {
       label: "Re-approve Payment",
       value: "RE_APPROVE_PAYMENT",
+      target: "ACCEPTED",
     },
-  ];
+  ],
+};
 
-  const optionsToShow = () => {
-    switch (status) {
-      case "DRAFT":
-        return draftActions;
-      case "ISSUED":
-        return issuedActions;
-      case "CANCELLED":
-        return cancelledActions;
-      case "ACCEPTED":
-        return acceptedActions;
-      case "REJECTED":
-        return rejectedActions;
-      case "PAYMENTSCHEDULED":
-        return paymentScheduledActions;
-      case "PAYMENTSENT":
-        return paymentSentActions;
-      case "PAYMENTISSUE":
-        return paymentIssueActions;
-      case "PAYMENTRECEIVED":
-        return paymentReceivedActions;
-      case "PAYMENTCLOSED":
-        return paymentClosedActions;
-      default:
-        return STATUS_OPTIONS_MAP.filter((opt) => opt.value === status);
-    }
-  };
+function isStatus(value: string): value is Status {
+  return Object.hasOwn(STATUS_ACTIONS, value);
+}
 
-  // Stateless handleChange
+/**
+ * The workflow control: shows the invoice's status and lists the actions that
+ * move it on. Choosing an action reports the status it moves to; the select
+ * then shows the current status again.
+ */
+export const SelectField = ({
+  value: status,
+  onChange,
+  id,
+  className = "",
+}: SelectFieldProps) => {
+  // The select keeps the chosen option in its own state; remounting it after a
+  // choice shows the current status again.
+  const [selectKey, setSelectKey] = useState(0);
+  const current: Status = isStatus(status) ? status : "DRAFT";
+  const options = STATUS_ACTIONS[current];
+
   const handleChange = (value: string | string[]) => {
     setSelectKey((k) => k + 1);
-    if (typeof value === "string") {
-      if (status === "DRAFT") {
-        if (value === "ISSUE_INVOICE") onChange("ISSUED");
-        else if (value === "CANCEL_INVOICE") onChange("CANCELLED");
-      } else if (status === "CANCELLED") {
-        if (value === "RESET_INVOICE") onChange("DRAFT");
-      } else if (status === "ISSUED") {
-        if (value === "REJECT_INVOICE") onChange("REJECTED");
-        else if (value === "ACCEPT_INVOICE") onChange("ACCEPTED");
-      } else if (status === "REJECTED") {
-        if (value === "RE_INSTATE_INVOICE") onChange("ISSUED");
-      } else if (status === "ACCEPTED") {
-        if (value === "SCHEDULE_PAYMENT") onChange("PAYMENTSCHEDULED");
-        else if (value === "CLOSE_PAYMENT") onChange("PAYMENTCLOSED");
-      } else if (status === "PAYMENTSCHEDULED") {
-        if (value === "REGISTER_PAYMENT") onChange("PAYMENTSENT");
-        else if (value === "REPORT_PAYMENT_ISSUE") onChange("PAYMENTISSUE");
-        else if (value === "CLOSE_PAYMENT") onChange("PAYMENTCLOSED");
-      } else if (status === "PAYMENTSENT") {
-        if (value === "REPORT_PAYMENT_ISSUE") onChange("PAYMENTISSUE");
-        else if (value === "CONFIRM_PAYMENT") onChange("PAYMENTRECEIVED");
-      } else if (status === "PAYMENTISSUE") {
-        if (value === "RE_APPROVE_PAYMENT") onChange("ACCEPTED");
-        else if (value === "CLOSE_PAYMENT") onChange("PAYMENTCLOSED");
-      } else if (status === "PAYMENTRECEIVED") {
-        if (value === "REPORT_PAYMENT_ISSUE") onChange("PAYMENTISSUE");
-      } else if (status === "PAYMENTCLOSED") {
-        if (value === "RE_APPROVE_PAYMENT") onChange("ACCEPTED");
-      }
-
-      // Optionally, handle other statuses/actions here
-    }
+    const target = options.find((option) => option.value === value)?.target;
+    if (target) onChange(target);
   };
 
   return (
     <Select
       key={selectKey}
-      style={{ width: 230 }}
-      options={optionsToShow()}
-      value={status || "DRAFT"}
+      id={id}
+      aria-label="Invoice status"
+      options={[...options]}
+      value={current}
       onChange={handleChange}
       selectionIcon="checkmark"
       selectionIconPosition="left"
-      defaultValue={STATUS_OPTIONS_MAP[0].value} // Draft is the default
-      className="text-foreground border-border"
+      searchable={false}
+      className={`w-[230px] max-w-full text-foreground border-border ${className}`}
       contentClassName="bg-popover border border-border"
     />
   );

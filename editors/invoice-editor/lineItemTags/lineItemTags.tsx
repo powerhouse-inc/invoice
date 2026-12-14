@@ -1,14 +1,16 @@
-import { type Dispatch } from "react";
+import { useState } from "react";
 import { X, Tag } from "lucide-react";
 import { PowerhouseButton as Button } from "@powerhousedao/design-system";
-import {
-  Select,
-  DatePicker,
-  TextInput,
-} from "@powerhousedao/document-engineering/ui";
+import type { DocumentDispatch } from "@powerhousedao/reactor-browser";
+import { Select, DatePicker } from "@powerhousedao/document-engineering/ui";
 import { expenseAccountOptions, paymentAccountOptions } from "./tagMapping.js";
-import { actions, type InvoiceTag } from "document-models/invoice";
-import { focusNextOnEnter } from "../utils/inputHelpers.js";
+import {
+  actions,
+  type InvoiceAction,
+  type InvoiceTag,
+} from "document-models/invoice";
+import ConfirmationModal from "../components/confirmationModal.js";
+import { accountingPeriodFromDate } from "./accountingPeriod.js";
 
 interface TagAssignmentRow {
   id: string;
@@ -22,7 +24,7 @@ interface TagAssignmentRow {
 interface LineItemTagsTableProps {
   lineItems: TagAssignmentRow[];
   onClose: () => void;
-  dispatch: Dispatch<any>;
+  dispatch: DocumentDispatch<InvoiceAction>;
   paymentAccounts: InvoiceTag[];
 }
 
@@ -32,7 +34,10 @@ export function LineItemTagsTable({
   dispatch,
   paymentAccounts,
 }: LineItemTagsTableProps) {
+  const [confirmingReset, setConfirmingReset] = useState(false);
+
   const handleReset = () => {
+    setConfirmingReset(false);
     // Resetting all tags to empty values
     lineItems.forEach((item) => {
       item.lineItemTag.forEach((tag) => {
@@ -61,8 +66,8 @@ export function LineItemTagsTable({
 
   // Get the last payment account value from the paymentAccounts to display in the payment account select
   const selectedPaymentAccountValue =
-    paymentAccounts && paymentAccounts.length > 0
-      ? (paymentAccounts[paymentAccounts.length - 1].value ?? "")
+    paymentAccounts.length > 0
+      ? paymentAccounts[paymentAccounts.length - 1].value
       : "";
 
   return (
@@ -76,7 +81,11 @@ export function LineItemTagsTable({
           <Tag style={{ width: 28, height: 28, fill: "var(--foreground)" }} />
         </span>
         <div className="flex items-center gap-2">
-          <Button color="light" size="medium" onClick={handleReset}>
+          <Button
+            color="light"
+            size="medium"
+            onClick={() => setConfirmingReset(true)}
+          >
             Reset{" "}
           </Button>
           <button
@@ -110,25 +119,16 @@ export function LineItemTagsTable({
           <tbody>
             {lineItems.map((item) => (
               <tr key={item.id} className="hover:bg-muted">
-                <td className="border-b border-border p-3">
-                  <TextInput
-                    value={item.item}
-                    onChange={() => {}}
-                    onBlur={(e) => {
-                      dispatch(
-                        actions.editLineItem({
-                          id: item.id,
-                          description: e.target.value,
-                        }),
-                      );
-                    }}
-                    onKeyDown={focusNextOnEnter}
-                    className="border-border"
-                  />
+                <td className="border-b border-border p-3 text-foreground">
+                  {item.item}
                 </td>
                 <td className="border-b border-border w-48">
                   <DatePicker
-                    key={item.lineItemTag.find((tag) => tag.dimension === "accounting-period")?.label || 'no-date'}
+                    key={
+                      item.lineItemTag.find(
+                        (tag) => tag.dimension === "accounting-period",
+                      )?.label || "no-date"
+                    }
                     name="period"
                     dateFormat="YYYY-MM-DD"
                     autoClose={true}
@@ -139,29 +139,19 @@ export function LineItemTagsTable({
                         (tag) => tag.dimension === "accounting-period",
                       )?.label || ""
                     }
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const period = accountingPeriodFromDate(e.target.value);
+                      // Wait for a complete date while the user types.
+                      if (period === undefined) return;
                       dispatch(
                         actions.setLineItemTag({
                           lineItemId: item.id,
                           dimension: "accounting-period",
-                          value: new Date(e.target.value)
-                            .toLocaleDateString("en-US", {
-                              year: "numeric",
-                              month: "numeric",
-                            })
-                            .split("/")
-                            .reverse()
-                            .join("/"),
-                          label: new Date(e.target.value).toLocaleDateString(
-                            "en-US",
-                            {
-                              year: "numeric",
-                              month: "long",
-                            },
-                          ),
+                          value: period?.value ?? "",
+                          label: period?.label ?? "",
                         }),
-                      )
-                    }
+                      );
+                    }}
                   />
                 </td>
                 <td className="border-b border-border p-3">
@@ -233,6 +223,19 @@ export function LineItemTagsTable({
           />
         </div>
       </div>
+
+      <ConfirmationModal
+        open={confirmingReset}
+        header="Reset all tags?"
+        onCancel={() => setConfirmingReset(false)}
+        onContinue={handleReset}
+        continueLabel="Reset"
+      >
+        <p>
+          This clears the period and expense account of every line item, and the
+          payment account.
+        </p>
+      </ConfirmationModal>
     </div>
   );
 }

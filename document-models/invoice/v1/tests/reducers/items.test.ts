@@ -1,4 +1,4 @@
-import { generateMock } from "document-model";
+import { generateMock } from "document-model/mock";
 import {
   addLineItem,
   AddLineItemInputSchema,
@@ -310,6 +310,28 @@ describe("ItemsOperations", () => {
       expect(editedItem.unitPriceTaxIncl).toBeCloseTo(110.000099, 6);
       expect(editedItem.totalPriceTaxIncl).toBeCloseTo(110.000099, 6);
       expect(editedItem.totalPriceTaxExcl).toBeCloseTo(10.000009, 6);
+    });
+  });
+
+  describe("editLineItem (omitted fields)", () => {
+    it("treats an undefined field like an omitted one", () => {
+      let document = utils.createDocument();
+      const item = validLineItem();
+      document = reducer(document, addLineItem(item));
+
+      // Locally an omitted field can arrive as undefined; it must not erase
+      // the stored value (a replayed, JSON-serialized action never has it).
+      const input: EditLineItemInput = {
+        id: item.id,
+        description: undefined,
+        quantity: 2,
+      };
+      document = reducer(document, editLineItem(input));
+
+      expect(document.operations.global[1].error).toBeUndefined();
+      expect(document.state.global.lineItems[0].description).toBe(
+        item.description,
+      );
     });
   });
 
