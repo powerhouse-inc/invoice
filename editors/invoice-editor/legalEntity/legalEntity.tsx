@@ -13,10 +13,13 @@ import React, { type ComponentPropsWithRef, useMemo } from "react";
 import { twMerge } from "tailwind-merge";
 import { LegalEntityWalletSection } from "./walletSection.js";
 import { LegalEntityBankSection } from "./bankSection.js";
-import { CountryCodePicker } from "@powerhousedao/document-engineering/ui/components/data-entry/country-code-picker/country-code-picker.js";
 import { getCountryCodeFromName } from "../utils/utils.js";
 import type { ValidationResult } from "../validation/validationManager.js";
-import { Select, TextInput } from "@powerhousedao/document-engineering/ui";
+import {
+  CountryCodePicker,
+  Select,
+  TextInput,
+} from "@powerhousedao/document-engineering/ui";
 import { focusNextOnEnter, toInputWarnings } from "../utils/inputHelpers.js";
 import { useStoredFieldsDraft } from "./useStoredFieldsDraft.js";
 

@@ -1,6 +1,6 @@
 {
   "name": "@powerhousedao/invoice",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "license": "AGPL-3.0-only",
   "files": [
     "/dist"
@@ -81,7 +81,7 @@
     "check-circular-imports": "npx dpdm -T ./index.ts",
     "generate": "ph-cli generate",
     "connect": "ph-cli run connect",
-    "build": "ph-cli build",
+    "build": "ph-cli build && node scripts/check-browser-imports.mjs",
     "reactor": "ph-cli run switchboard",
     "vetra": "ph-cli run vetra",
     "mcp": "ph-cli mcp"
