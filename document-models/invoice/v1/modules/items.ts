@@ -11,6 +11,11 @@ import {
   SetLineItemTagInput,
 } from "../definition.js";
 import type { InvoiceLineItem, InvoiceState, InvoiceTag } from "../schema.js";
+import {
+  LineItemNotAddableError,
+  LineItemNotDeletableError,
+  LineItemNotEditableError,
+} from "../errors.js";
 
 /**
  * Statuses in which invoice *content* may still be edited. Workflow operations
@@ -23,13 +28,7 @@ export const invoiceItems = invoiceModel.module("items", {
   operations: (scopes) => ({
     addLineItem: scopes.global({
       input: AddLineItemInput,
-      errors: {
-        LineItemNotAddableError: {
-          code: "LINE_ITEM_NOT_ADDABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [LineItemNotAddableError],
       reduce(state, _input, { action, errors: { LineItemNotAddableError } }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new LineItemNotAddableError(
@@ -52,13 +51,7 @@ export const invoiceItems = invoiceModel.module("items", {
     }),
     deleteLineItem: scopes.global({
       input: DeleteLineItemInput,
-      errors: {
-        LineItemNotDeletableError: {
-          code: "LINE_ITEM_NOT_DELETABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [LineItemNotDeletableError],
       reduce(state, _input, { action, errors: { LineItemNotDeletableError } }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new LineItemNotDeletableError(
@@ -73,13 +66,7 @@ export const invoiceItems = invoiceModel.module("items", {
     }),
     editLineItem: scopes.global({
       input: EditLineItemInput,
-      errors: {
-        LineItemNotEditableError: {
-          code: "LINE_ITEM_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [LineItemNotEditableError],
       reduce(state, _input, { action, errors: { LineItemNotEditableError } }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new LineItemNotEditableError(
