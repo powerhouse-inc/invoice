@@ -21,20 +21,13 @@ import {
   sumLineTotals,
 } from "../pricing.js";
 import type { InvoiceLineItem, InvoiceState, InvoiceTag } from "../schema.js";
-
-/** Declared by both line-item operations that take prices. */
-const PRICE_ERRORS = {
-  LineItemPriceError: {
-    code: "LINE_ITEM_PRICE_INVALID",
-    description:
-      "Rejected because a quantity, tax rate or price is missing or unusable: a new line needs a quantity and one price, numbers must be finite, tax 0 or more, and a total price needs a quantity other than 0.",
-  },
-  LineItemPriceConflictError: {
-    code: "LINE_ITEM_PRICE_CONFLICT",
-    description:
-      "Rejected because several prices were sent and they disagree. Send one price; the reducer derives the others.",
-  },
-} as const;
+import {
+  LineItemNotAddableError,
+  LineItemPriceError,
+  LineItemPriceConflictError,
+  LineItemNotDeletableError,
+  LineItemNotEditableError,
+} from "../errors.js";
 
 /**
  * Statuses in which invoice *content* may still be edited. Workflow operations
@@ -47,14 +40,11 @@ export const invoiceItems = invoiceModel.module("items", {
   operations: (scopes) => ({
     addLineItem: scopes.global({
       input: AddLineItemInput,
-      errors: {
-        LineItemNotAddableError: {
-          code: "LINE_ITEM_NOT_ADDABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-        ...PRICE_ERRORS,
-      },
+      errors: [
+        LineItemNotAddableError,
+        LineItemPriceError,
+        LineItemPriceConflictError,
+      ],
       reduce(state, _input, { action, errors }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new errors.LineItemNotAddableError(
@@ -82,13 +72,7 @@ export const invoiceItems = invoiceModel.module("items", {
     }),
     deleteLineItem: scopes.global({
       input: DeleteLineItemInput,
-      errors: {
-        LineItemNotDeletableError: {
-          code: "LINE_ITEM_NOT_DELETABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [LineItemNotDeletableError],
       reduce(state, _input, { action, errors: { LineItemNotDeletableError } }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new LineItemNotDeletableError(
@@ -103,14 +87,11 @@ export const invoiceItems = invoiceModel.module("items", {
     }),
     editLineItem: scopes.global({
       input: EditLineItemInput,
-      errors: {
-        LineItemNotEditableError: {
-          code: "LINE_ITEM_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-        ...PRICE_ERRORS,
-      },
+      errors: [
+        LineItemNotEditableError,
+        LineItemPriceError,
+        LineItemPriceConflictError,
+      ],
       reduce(state, _input, { action, errors }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new errors.LineItemNotEditableError(

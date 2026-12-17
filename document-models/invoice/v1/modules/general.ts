@@ -10,6 +10,7 @@ import {
   invoiceModel,
   SetExportedDataInput,
 } from "../definition.js";
+import { InvoiceNotEditableError } from "../errors.js";
 
 /**
  * Converts a date string to ISO datetime format if it's not already in that format
@@ -36,13 +37,7 @@ export const invoiceGeneral = invoiceModel.module("general", {
   operations: (scopes) => ({
     editInvoice: scopes.global({
       input: EditInvoiceInput,
-      errors: {
-        InvoiceNotEditableError: {
-          code: "INVOICE_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [InvoiceNotEditableError],
       reduce(state, _input, { action, errors: { InvoiceNotEditableError } }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new InvoiceNotEditableError(

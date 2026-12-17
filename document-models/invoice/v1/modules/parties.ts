@@ -11,6 +11,14 @@ import {
   EditPayerWalletInput,
   invoiceModel,
 } from "../definition.js";
+import {
+  IssuerBankNotEditableError,
+  IssuerNotEditableError,
+  IssuerWalletNotEditableError,
+  PayerBankNotEditableError,
+  PayerNotEditableError,
+  PayerWalletNotEditableError,
+} from "../errors.js";
 
 function getStateValue<T>(
   input: T | undefined,
@@ -30,13 +38,7 @@ export const invoiceParties = invoiceModel.module("parties", {
   operations: (scopes) => ({
     editIssuerBank: scopes.global({
       input: EditIssuerBankInput,
-      errors: {
-        IssuerBankNotEditableError: {
-          code: "ISSUER_BANK_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [IssuerBankNotEditableError],
       reduce(
         state,
         _input,
@@ -184,13 +186,7 @@ export const invoiceParties = invoiceModel.module("parties", {
     }),
     editIssuer: scopes.global({
       input: EditIssuerInput,
-      errors: {
-        IssuerNotEditableError: {
-          code: "ISSUER_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [IssuerNotEditableError],
       reduce(state, _input, { action, errors: { IssuerNotEditableError } }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new IssuerNotEditableError(
@@ -273,13 +269,7 @@ export const invoiceParties = invoiceModel.module("parties", {
     }),
     editIssuerWallet: scopes.global({
       input: EditIssuerWalletInput,
-      errors: {
-        IssuerWalletNotEditableError: {
-          code: "ISSUER_WALLET_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [IssuerWalletNotEditableError],
       reduce(
         state,
         _input,
@@ -317,13 +307,7 @@ export const invoiceParties = invoiceModel.module("parties", {
     }),
     editPayerBank: scopes.global({
       input: EditPayerBankInput,
-      errors: {
-        PayerBankNotEditableError: {
-          code: "PAYER_BANK_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [PayerBankNotEditableError],
       reduce(state, _input, { action, errors: { PayerBankNotEditableError } }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new PayerBankNotEditableError(
@@ -467,13 +451,7 @@ export const invoiceParties = invoiceModel.module("parties", {
     }),
     editPayer: scopes.global({
       input: EditPayerInput,
-      errors: {
-        PayerNotEditableError: {
-          code: "PAYER_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [PayerNotEditableError],
       reduce(state, _input, { action, errors: { PayerNotEditableError } }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new PayerNotEditableError(
@@ -556,13 +534,7 @@ export const invoiceParties = invoiceModel.module("parties", {
     }),
     editPayerWallet: scopes.global({
       input: EditPayerWalletInput,
-      errors: {
-        PayerWalletNotEditableError: {
-          code: "PAYER_WALLET_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [PayerWalletNotEditableError],
       reduce(
         state,
         _input,

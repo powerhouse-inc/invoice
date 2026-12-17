@@ -9,6 +9,12 @@ import {
   SetBaseInvoiceInput,
   SetTimeTrackingReportInput,
 } from "../definition.js";
+import {
+  TimeTrackingReportNotEditableError,
+  BaseInvoiceNotEditableError,
+  ReceiptNotAddableError,
+  ReceiptNotRemovableError,
+} from "../errors.js";
 
 /**
  * Statuses in which invoice *content* may still be edited. Workflow operations
@@ -21,13 +27,7 @@ export const invoiceAttachments = invoiceModel.module("attachments", {
   operations: (scopes) => ({
     setTimeTrackingReport: scopes.global({
       input: SetTimeTrackingReportInput,
-      errors: {
-        TimeTrackingReportNotEditableError: {
-          code: "TIME_TRACKING_REPORT_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [TimeTrackingReportNotEditableError],
       reduce(
         state,
         _input,
@@ -43,13 +43,7 @@ export const invoiceAttachments = invoiceModel.module("attachments", {
     }),
     setBaseInvoice: scopes.global({
       input: SetBaseInvoiceInput,
-      errors: {
-        BaseInvoiceNotEditableError: {
-          code: "BASE_INVOICE_NOT_EDITABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [BaseInvoiceNotEditableError],
       reduce(
         state,
         _input,
@@ -65,13 +59,7 @@ export const invoiceAttachments = invoiceModel.module("attachments", {
     }),
     addLineItemReceipt: scopes.global({
       input: AddLineItemReceiptInput,
-      errors: {
-        ReceiptNotAddableError: {
-          code: "RECEIPT_NOT_ADDABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [ReceiptNotAddableError],
       reduce(state, _input, { action, errors: { ReceiptNotAddableError } }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new ReceiptNotAddableError(
@@ -91,13 +79,7 @@ export const invoiceAttachments = invoiceModel.module("attachments", {
     }),
     removeLineItemReceipt: scopes.global({
       input: RemoveLineItemReceiptInput,
-      errors: {
-        ReceiptNotRemovableError: {
-          code: "RECEIPT_NOT_REMOVABLE",
-          description:
-            "Rejected because the invoice status does not permit content edits. Only DRAFT and REJECTED invoices may be edited.",
-        },
-      },
+      errors: [ReceiptNotRemovableError],
       reduce(state, _input, { action, errors: { ReceiptNotRemovableError } }) {
         if (!EDITABLE_STATUSES.includes(state.status)) {
           throw new ReceiptNotRemovableError(
