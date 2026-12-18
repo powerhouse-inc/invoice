@@ -62,6 +62,14 @@ export const invoiceGeneral = invoiceModel.module("general", {
             : state.dateDelivered;
         newState.invoiceNo = action.input.invoiceNo ?? state.invoiceNo;
         newState.notes = action.input.notes ?? state.notes;
+        // An invoice has one currency: its line items follow it, including
+        // the ones added while the invoice had none yet.
+        if (action.input.currency != null) {
+          newState.lineItems = state.lineItems.map((item) => ({
+            ...item,
+            currency: newState.currency,
+          }));
+        }
 
         Object.assign(state, newState);
       },

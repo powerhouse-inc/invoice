@@ -61,7 +61,8 @@ export const invoiceItems = invoiceModel.module("items", {
         const item: InvoiceLineItem = {
           id: action.input.id,
           description: action.input.description,
-          currency: action.input.currency,
+          // A line item without a currency takes the invoice's.
+          currency: action.input.currency || state.currency,
           ...prices,
           lineItemTag: [],
           receipts: [],
