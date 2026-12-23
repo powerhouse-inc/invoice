@@ -31,14 +31,14 @@
     {
       "name": "REQUEST_FINANCE_API_KEY",
       "type": "secret",
-      "description": "API key for the Request Finance SaaS. Read by the invoice subgraph's `requestDirectPayment` resolver (via scripts/invoice/requestFinance.ts) to create invoices on the external platform. Obtain from your Request Finance account settings.",
-      "required": true
+      "description": "API key for the Request Finance SaaS. Read by the invoice subgraph's `requestDirectPayment` resolver (via scripts/invoice/requestFinance.ts) to create invoices on the external platform. Obtain from your Request Finance account settings. Without it, Request Finance payments are refused.",
+      "required": false
     },
     {
       "name": "REQUEST_FINANCE_EMAIL",
       "type": "var",
-      "description": "Email address associated with the Request Finance account. Sent as the requestor identity when the invoice subgraph creates invoices.",
-      "required": true
+      "description": "Email address associated with the Request Finance account. Sent as the requestor identity when the invoice subgraph creates invoices. Without it, Request Finance payments are refused.",
+      "required": false
     },
     {
       "name": "ALCHEMY_API_KEY",
@@ -73,14 +73,14 @@
     {
       "name": "PRODUCTION_SAFE_ADDRESS",
       "type": "var",
-      "description": "Gnosis Safe address (0x-prefixed) used by scripts/invoice/gnosisTransactionBuilder.ts when NODE_ENV=production.",
-      "required": true
+      "description": "Gnosis Safe address (0x-prefixed) used by scripts/invoice/gnosisTransactionBuilder.ts when NODE_ENV=production. Without it, Safe payments are refused.",
+      "required": false
     },
     {
       "name": "DEV_STAGING_SAFE_ADDRESS",
       "type": "var",
-      "description": "Gnosis Safe address (0x-prefixed) used by scripts/invoice/gnosisTransactionBuilder.ts when NODE_ENV is not `production` (dev / staging).",
-      "required": true
+      "description": "Gnosis Safe address (0x-prefixed) used by scripts/invoice/gnosisTransactionBuilder.ts when NODE_ENV is not `production` (dev / staging). Without it, Safe payments are refused.",
+      "required": false
     }
   ]
 }
