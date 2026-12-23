@@ -2,12 +2,11 @@ import React, { useState } from "react";
 import { actions } from "document-models/invoice";
 import { generateId } from "document-model";
 import type { InvoiceAction, InvoiceState } from "document-models/invoice";
-import { getSubgraphUrl } from "../shared/graphql.js";
+import { findSubgraphUrl, subgraphHeaders } from "../shared/graphql.js";
 import { formatMoney, httpsUrlOrNull, roundMoney } from "./invoiceFormat.js";
 
-const GRAPHQL_URL = getSubgraphUrl("invoice-addon");
-
 interface InvoiceToGnosisProps {
+  documentId: string;
   docState: InvoiceState;
   dispatch: React.Dispatch<InvoiceAction>;
 }
@@ -106,6 +105,7 @@ function describeProposedPayment(
 }
 
 const InvoiceToGnosis: React.FC<InvoiceToGnosisProps> = ({
+  documentId,
   docState,
   dispatch,
 }) => {
@@ -205,11 +205,10 @@ const InvoiceToGnosis: React.FC<InvoiceToGnosisProps> = ({
     setInvoiceStatusResponse(null);
 
     try {
-      const response = await fetch(GRAPHQL_URL, {
+      const url = await findSubgraphUrl("invoice-addon", documentId);
+      const response = await fetch(url, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: await subgraphHeaders(),
         body: JSON.stringify({
           query: `
             mutation Invoice_processGnosisPayment($chainName: String!, $paymentDetails: JSONObject!, $invoiceNo: String!) {

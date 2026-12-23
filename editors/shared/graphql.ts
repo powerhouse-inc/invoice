@@ -1,23 +1,27 @@
 /**
- * Shared GraphQL utility for determining the correct Switchboard URL
- * based on the current environment.
+ * Finds the Switchboard this app talks to. Connect knows it, on any domain;
+ * the page's own address is only the fallback.
  */
+import {
+  ambientRenownTokenProvider,
+  getPHStore,
+  resolveSwitchboard,
+} from "@powerhousedao/reactor-browser";
 
 /**
  * Rewrites a Connect hostname to its sibling Switchboard hostname.
  *
- * Only the leftmost label (the subdomain) is touched, so the registrable domain
- * and any port survive untouched. Three deployment shapes exist:
+ * Only the subdomain is touched, so the registrable domain survives untouched.
+ * Four deployment shapes exist:
  *
- * | Connect                        | Switchboard                        |
- * | ------------------------------ | ---------------------------------- |
- * | `mild-dove-63-connect.vetra.io`| `mild-dove-63-switchboard.vetra.io`|
- * | `connect.mild-dove-63.vetra.io`| `switchboard.mild-dove-63.vetra.io`|
- * | `connect-staging.powerhouse.xyz`| `switchboard-staging.powerhouse.xyz`|
+ * | Connect                         | Switchboard                         |
+ * | ------------------------------- | ----------------------------------- |
+ * | `my-app-connect.vetra.io`       | `my-app-switchboard.vetra.io`       |
+ * | `connect.my-app.vetra.io`       | `switchboard.my-app.vetra.io`       |
+ * | `connect-staging.example.com`   | `switchboard-staging.example.com`   |
+ * | `my-app.vetra.io`               | `switchboard.my-app.vetra.io`       |
  *
- * The first (current Vetra) form carries `connect` as a *suffix* of the label,
- * which a start-anchored pattern misses entirely — leaving requests pointed at
- * Connect. Hostnames with no `connect` label are returned unchanged.
+ * The last is a named Vetra domain. Any other hostname is returned unchanged.
  */
 export function toSwitchboardHostname(hostname: string): string {
   const [label, ...domain] = hostname.split(".");
@@ -29,6 +33,11 @@ export function toSwitchboardHostname(hostname: string): string {
     swapped = `switchboard-${label.slice("connect-".length)}`;
   } else if (label.endsWith("-connect")) {
     swapped = `${label.slice(0, -"-connect".length)}-switchboard`;
+  } else if (
+    /^[a-z0-9-]+\.vetra\.io$/i.test(hostname) &&
+    !/(^|-)switchboard$/i.test(label)
+  ) {
+    return `switchboard.${hostname}`;
   } else {
     return hostname;
   }
@@ -37,8 +46,9 @@ export function toSwitchboardHostname(hostname: string): string {
 }
 
 /**
- * Origin of the Switchboard paired with the Connect app currently serving this
- * page — e.g. `https://mild-dove-63-switchboard.vetra.io`.
+ * Base address of the Switchboard this app talks to, such as
+ * `https://switchboard.my-app.vetra.io`: the only one Connect reaches, else the
+ * one of its first default drive, else the one paired with the page's address.
  *
  * This is the base for every Switchboard HTTP API, not just GraphQL: the
  * attachment store lives at `<origin>/attachments/*` and is drive-independent,
@@ -49,6 +59,11 @@ export function getSwitchboardOrigin(): string {
   if (typeof window === "undefined") {
     return "http://localhost:4001";
   }
+
+  const reached = getPHStore()?.switchboards?.list() ?? [];
+  if (reached.length === 1) return reached[0].base;
+  const configured = baseOfDriveUrl(getPHStore()?.defaultDrivesUrl);
+  if (configured) return configured;
 
   const baseURI = window.document.baseURI;
 
@@ -63,14 +78,44 @@ export function getSwitchboardOrigin(): string {
   return url.origin;
 }
 
-export function getGraphQLUrl(): string {
-  return `${getSwitchboardOrigin()}/graphql`;
+/** `<base>/d/<drive>`: the part before `/d/`. */
+function baseOfDriveUrl(url: string | undefined): string | undefined {
+  return url && URL.canParse(url)
+    ? /^(https?:\/\/.+)\/d\/[^/]+\/?$/.exec(url)?.[1]
+    : undefined;
 }
 
 /**
- * Returns the GraphQL endpoint for a custom subgraph.
- * Custom subgraphs are served at `/graphql/<subgraph-name>`.
+ * The GraphQL endpoint of one of this package's subgraphs, on the Switchboard
+ * that holds the document. Asked when a call is made: Connect may not know its
+ * Switchboards yet while this module loads.
  */
-export function getSubgraphUrl(subgraph: string): string {
-  return `${getGraphQLUrl()}/${subgraph}`;
+export async function findSubgraphUrl(
+  subgraph: string,
+  documentId?: string,
+): Promise<string> {
+  let base: string;
+  try {
+    const found = await resolveSwitchboard(getPHStore()?.switchboards, {
+      documentId,
+    });
+    base = found.base;
+  } catch {
+    // An older Connect, or a document kept only in this browser.
+    base = getSwitchboardOrigin();
+  }
+  return `${base}/graphql/${subgraph}`;
+}
+
+/**
+ * The headers of a call to this package's subgraph, with the sign-in of the
+ * user when there is one. Only for an address from {@link findSubgraphUrl}:
+ * the sign-in must not reach another server.
+ */
+export async function subgraphHeaders(): Promise<Record<string, string>> {
+  const token = await ambientRenownTokenProvider().catch(() => undefined);
+  return {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
 }

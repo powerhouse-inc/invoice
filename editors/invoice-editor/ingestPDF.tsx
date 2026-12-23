@@ -13,15 +13,13 @@ import {
 } from "./uploadPdfChunked.js";
 import { getCountryCodeFromName, mapChainNameToConfig } from "./utils/utils.js";
 import { LoaderCircle } from "lucide-react";
-import { getSubgraphUrl } from "../shared/graphql.js";
+import { findSubgraphUrl } from "../shared/graphql.js";
 import type {
   FieldConfidence,
   PDFReviewData,
 } from "./components/PDFReviewModal.js";
 import { validatePdfUpload } from "./utils/pdfUpload.js";
 import { calendarDate, deriveLinePrices } from "./invoiceFormat.js";
-
-const GRAPHQL_URL = getSubgraphUrl("invoice-addon");
 
 /** A JSON object (server response, extracted invoice) whose fields are unchecked. */
 type JsonObject = Record<string, unknown>;
@@ -86,6 +84,7 @@ export function loadPDFFile({
 }
 
 interface PDFUploaderProps {
+  documentId: string;
   changeDropdownOpen: (open: boolean) => void;
   /**
    * Called when an upload finishes successfully. The editor lifts state up
@@ -528,6 +527,7 @@ export default function PDFUploader({
   onUploadComplete,
   onLoadingChange,
   onError,
+  documentId,
 }: PDFUploaderProps) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -554,7 +554,7 @@ export default function PDFUploader({
 
       const result = await uploadPdfChunked(
         base64Data,
-        GRAPHQL_URL,
+        await findSubgraphUrl("invoice-addon", documentId),
         DEFAULT_PDF_CHUNK_SIZE,
       );
 

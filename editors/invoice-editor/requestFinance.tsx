@@ -6,7 +6,7 @@ import type {
   InvoiceState,
   InvoiceLineItem,
 } from "document-models/invoice";
-import { getSubgraphUrl } from "../shared/graphql.js";
+import { findSubgraphUrl, subgraphHeaders } from "../shared/graphql.js";
 import {
   currencyDecimals,
   formatDecimal,
@@ -15,8 +15,6 @@ import {
   roundMoney,
   roundTo,
 } from "./invoiceFormat.js";
-
-const GRAPHQL_URL = getSubgraphUrl("invoice-addon");
 
 interface DirectPaymentResult {
   message?: string;
@@ -39,6 +37,7 @@ interface CreateRequestFinancePaymentResponse {
 }
 
 interface RequestFinanceProps {
+  documentId: string;
   docState: InvoiceState;
   dispatch: React.Dispatch<InvoiceAction>;
 }
@@ -117,6 +116,7 @@ function splitBeneficiary(
 }
 
 const RequestFinance: React.FC<RequestFinanceProps> = ({
+  documentId,
   docState,
   dispatch,
 }) => {
@@ -137,11 +137,10 @@ const RequestFinance: React.FC<RequestFinanceProps> = ({
   const createDirectPayment = async (
     paymentData: Record<string, unknown>,
   ): Promise<DirectPaymentResult | undefined> => {
-    const response = await fetch(GRAPHQL_URL, {
+    const url = await findSubgraphUrl("invoice-addon", documentId);
+    const response = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
+      headers: await subgraphHeaders(),
       body: JSON.stringify({
         query: `
           mutation Invoice_createRequestFinancePayment($paymentData: JSONObject!) {

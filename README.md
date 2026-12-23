@@ -71,3 +71,10 @@ ph publish --require-approval  # publishes under the `latest` tag
 ```
 
 A Switchboard installs it from that registry. The `invoice-addon` subgraph reads the configuration listed under `config` in `powerhouse.manifest.json`: the Request Finance account, the Safe addresses, and the keys for Safe, Alchemy and Claude. Without them the subgraph loads, but the mutations that need them return an error.
+
+The subgraph checks who calls it, with the sign-in the editor sends along:
+
+- **Payments** (Safe and Request Finance): the admins of the Switchboard (`ADMINS`) and the addresses in `INVOICE_PAYERS`, separated by commas. Write access to an invoice isn't enough, because anyone who signs in may create documents.
+- **PDF import**: anyone who may create documents on the Switchboard.
+
+A Switchboard without sign-in (`AUTH_ENABLED` off) can't tell callers apart and lets them all through. Don't give it the payment keys if others can reach it.

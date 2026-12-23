@@ -413,6 +413,7 @@ export default function Editor() {
                           Upload UBL
                         </button>
                         <PDFUploader
+                          documentId={documentId}
                           changeDropdownOpen={(open) => {
                             if (!open) closeUploadDropdown();
                             else toggleUploadDropdown();
@@ -770,9 +771,17 @@ export default function Editor() {
           state.status === "PAYMENTSCHEDULED") && (
           <div className="mt-8">
             {!fiatMode ? (
-              <InvoiceToGnosis docState={state} dispatch={dispatch} />
+              <InvoiceToGnosis
+                documentId={documentId}
+                docState={state}
+                dispatch={dispatch}
+              />
             ) : (
-              <RequestFinance docState={state} dispatch={dispatch} />
+              <RequestFinance
+                documentId={documentId}
+                docState={state}
+                dispatch={dispatch}
+              />
             )}
           </div>
         )}

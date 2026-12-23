@@ -4,9 +4,7 @@
  * extraction result.
  */
 
-import { getSubgraphUrl } from "../shared/graphql.js";
-
-const GRAPHQL_URL = getSubgraphUrl("invoice-addon");
+import { subgraphHeaders } from "../shared/graphql.js";
 
 /** The largest chunk the server accepts, in base64 characters. */
 export const MAX_PDF_CHUNK_SIZE = 600_000;
@@ -101,7 +99,7 @@ const UPLOAD_MUTATION = `
  */
 export async function uploadPdfChunked(
   pdfData: string,
-  endpoint: string = GRAPHQL_URL,
+  endpoint: string,
   chunkSize: number = DEFAULT_PDF_CHUNK_SIZE,
   onProgress?: (progress: number) => void,
   signal?: AbortSignal,
@@ -148,7 +146,7 @@ export async function uploadPdfChunked(
     try {
       const response = await fetch(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await subgraphHeaders(),
         signal: controller.signal,
         body: JSON.stringify({
           query: UPLOAD_MUTATION,

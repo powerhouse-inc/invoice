@@ -65,6 +65,12 @@
       "required": false
     },
     {
+      "name": "INVOICE_PAYERS",
+      "type": "var",
+      "description": "Comma-separated wallet addresses (0x-prefixed) that may request payments from the invoice editor, besides the admins of the Switchboard. Leave empty to let only the admins pay.",
+      "required": false
+    },
+    {
       "name": "PRODUCTION_SAFE_ADDRESS",
       "type": "var",
       "description": "Gnosis Safe address (0x-prefixed) used by scripts/invoice/gnosisTransactionBuilder.ts when NODE_ENV=production.",
