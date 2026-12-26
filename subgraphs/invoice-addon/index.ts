@@ -12,6 +12,7 @@ import {
   type SubgraphSchemaEntry,
 } from "@powerhousedao/reactor-api";
 import { hostScalars, ph } from "document-model";
+import { offerAssistant } from "./assistant.js";
 import {
   CreateRequestFinancePaymentOutput,
   ProcessGnosisPaymentOutput,
@@ -29,7 +30,10 @@ function payers(): string[] {
 export class InvoiceAddonSubgraph extends Subgraph {
   static override readonly subgraphName = "invoice-addon";
   additionalContextFields = {};
-  async onSetup() {}
+  onSetup() {
+    offerAssistant();
+    return Promise.resolve();
+  }
   async onDisconnect() {}
 
   /**
