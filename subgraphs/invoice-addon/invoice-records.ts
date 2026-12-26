@@ -89,3 +89,17 @@ export async function invoicesIn(
       : [];
   });
 }
+
+/** By its id, its number, or what it is filed under. */
+export function invoicesNamed(
+  invoices: readonly InvoiceRecord[],
+  name: string,
+): InvoiceRecord[] {
+  const said = name.trim().toLowerCase();
+  const byId = invoices.filter(({ id }) => id.toLowerCase() === said);
+  if (byId.length > 0 || !said) return byId;
+  return invoices.filter(
+    ({ title, state }) =>
+      state.invoiceNo.toLowerCase() === said || title.toLowerCase() === said,
+  );
+}

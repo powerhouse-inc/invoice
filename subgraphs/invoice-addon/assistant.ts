@@ -8,17 +8,17 @@
  * uses it checks who may read the drive, and passes `ask`: queries to this
  * Switchboard, in process, with the access of the person it answers for.
  */
-import {
-  formatMoney,
-  roundMoney,
-} from "../../editors/invoice-editor/invoiceFormat.js";
+import { roundMoney } from "../../editors/invoice-editor/invoiceFormat.js";
+import { changes } from "./assistant-changes.js";
 import { historyOf } from "./invoice-history.js";
 import {
   type AssistantContext,
   INVOICE,
   type InvoiceRecord,
   invoicesIn,
+  invoicesNamed,
 } from "./invoice-records.js";
+import { isMixed, money } from "./invoice-words.js";
 import { readable, type ReadableInvoice, STATUSES } from "./readable.js";
 
 const REGISTRY = Symbol.for("powerhouse.assistants");
@@ -83,15 +83,6 @@ function isAmong(which: Which, state: ReadableInvoice, now: number): boolean {
 }
 
 // ── sums ──────────────────────────────────────────────────────────────────
-
-/** A total over lines of two currencies means nothing. */
-export const isMixed = ({ currency, lineItems }: ReadableInvoice) =>
-  lineItems.some((line) => line.currency !== "" && line.currency !== currency);
-
-const money = (value: number, currency: string) =>
-  currency
-    ? `${formatMoney(value, currency)} ${currency}`
-    : `${formatMoney(value, "")} (no currency given)`;
 
 /** Sums of each currency by itself. */
 function sumsOf(invoices: readonly InvoiceRecord[]) {
@@ -183,20 +174,6 @@ function chosen(
       (!currency || state.currency === currency) &&
       (!from || (state.dateIssued ?? "") >= from) &&
       (!to || (state.dateIssued !== null && state.dateIssued <= to)),
-  );
-}
-
-/** By its id, its number, or what it is filed under. */
-export function invoicesNamed(
-  invoices: readonly InvoiceRecord[],
-  name: string,
-): InvoiceRecord[] {
-  const said = name.trim().toLowerCase();
-  const byId = invoices.filter(({ id }) => id.toLowerCase() === said);
-  if (byId.length > 0 || !said) return byId;
-  return invoices.filter(
-    ({ title, state }) =>
-      state.invoiceNo.toLowerCase() === said || title.toLowerCase() === said,
   );
 }
 
@@ -374,7 +351,8 @@ const INSTRUCTIONS = `An invoice asks a payer for money on behalf of an issuer. 
 - Every sum is of one currency. Never add up or convert different currencies, and treat USD, USDS and USDC as different ones. Take sums from the tools; don't add up yourself.
 - Sums are what the invoices ask for, not what was received. What came in stands in the payments of one invoice.
 - What these tools say is how it is now. What an invoice was before is only in invoice_history.
-- Bank details, wallets, tax numbers, addresses, e-mail addresses, phone numbers and notes are kept from you, also as "[kept out]" in a text. Say that people can read them in the app. Never guess them.`;
+- Bank details, wallets, tax numbers, addresses, e-mail addresses, phone numbers and notes are kept from you, also as "[kept out]" in a text. Say that people can read them in the app. Never guess them.
+- What you can change here, if anything, is a tool of its own. Approving, paying, deleting, and bank details are for people in the app: say so.`;
 
 export const assistant = {
   version: 1,
@@ -441,6 +419,7 @@ export const assistant = {
         })),
     },
   ],
+  changes,
   /** Other documents of the drive aren't for it to judge: they stay as they are. */
   clean(
     records: readonly {
